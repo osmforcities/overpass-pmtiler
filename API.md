@@ -188,5 +188,7 @@ counted.
 
 Stats converted before these fields existed lack them.
 
+Why local density, and what it was compared with: [osmforcities ADR 0003](https://github.com/osmforcities/osmforcities/blob/develop/docs/adr/0003-map-looks-read-local-density.md).
+
 No `age` dimension is emitted: tiles carry raw `_ts` and the stats carry
 the bands, so age bucketing stays a consumer concern.
