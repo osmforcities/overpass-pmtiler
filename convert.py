@@ -1,4 +1,5 @@
-"""The convert stage: stream Overpass JSON to nd-geojson plus stats.
+"""The convert stage: stream Overpass JSON to nd-geojson plus stats, then
+the nd-geojson to each requested download format, one line at a time.
 
 One streaming pass (~13 MB RSS at 2.23 GB input, positions aside). Element-boundary
 splitting + per-element json.loads is the only approach that survives
@@ -32,7 +33,7 @@ import time
 from array import array
 from collections.abc import Callable, Iterable
 
-from config import BANDS, DAY, EARTH_R
+from config import BANDS, DAY, EARTH_R, META_KEYS
 from errors import StageError
 
 # osm-polygon-features 0.9.2, vendored (27 rules, no dependency): which tags make
@@ -609,6 +610,35 @@ def convert(input_path: str, output_path: str,
         "seconds": round(time.time() - started_clock, 1),
         "peakRssMB": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // (1024 * 1024),
     }
+
+
+def write_geojson(ndjson_path: str, output_path: str) -> None:
+    """data.ndjson -> one GeoJSON FeatureCollection, a line at a time, with
+    osmtogeojson's flat properties: meta, then tags over it, then `id`."""
+    temp_path = output_path + ".tmp"
+    with open(ndjson_path, encoding="utf-8") as source, \
+            open(temp_path, "w", encoding="utf-8") as out:
+        out.write('{"type":"FeatureCollection","features":[\n')
+        separator = ""
+        for line in source:
+            if not line.strip():
+                continue
+            feature = json.loads(line)
+            nd_properties = feature["properties"]
+            feature_id = nd_properties["@id"]
+            properties = {key[1:]: nd_properties[key] for key in META_KEYS
+                          if key in nd_properties}
+            properties.update(
+                (key, value) for key, value in nd_properties.items()
+                if key not in META_KEYS and key not in ("@id", "_ts"))
+            properties["id"] = feature_id
+            out.write(separator + json.dumps(
+                {"type": "Feature", "id": feature_id,
+                 "properties": properties, "geometry": feature["geometry"]},
+                separators=(",", ":")))
+            separator = ",\n"
+        out.write("\n]}\n")
+    os.replace(temp_path, output_path)
 
 
 def iso(timestamp: int | None) -> str | None:

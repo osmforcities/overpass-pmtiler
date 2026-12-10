@@ -17,7 +17,7 @@ import overpass
 from bake import PROGRESS_RE, validate_pmtiles
 from config import DAY, now_iso
 from convert import (OVERLAP_CELL_SIZES_M, brace_delta, cell_overlap, convert,
-                     is_area, local_density_per_km2)
+                     is_area, local_density_per_km2, write_geojson)
 from errors import Aborted, StageError
 from overpass import (apply_settings, classify_error, head_error,
                       html_error, tail_runtime_error)
@@ -394,6 +394,44 @@ def selftest():
         assert bands[-1] >= 3, bands
         # ageBands is additive: the rest of the stats are unchanged
         assert meta_stats["editRecencyBands"] == stats["editRecencyBands"]
+
+        # geojson format: osmtogeojson flat keys, no _ts, id on top too
+        geojson_path = os.path.join(scratch_dir, "data.geojson")
+        write_geojson(meta_output_path, geojson_path)
+        with open(geojson_path, encoding="utf-8") as f:
+            collection = json.load(f)
+        assert collection["type"] == "FeatureCollection", collection
+        assert len(collection["features"]) == len(meta_features)
+        first = collection["features"][0]
+        assert first["id"] == "way/1" == first["properties"]["id"], first
+        assert first["properties"]["user"] == "ada", first
+        assert first["properties"]["version"] == 3, first
+        assert first["properties"]["changeset"] == 11, first
+        assert first["properties"]["timestamp"] == "2026-08-01T00:00:00Z"
+        assert first["geometry"] == meta_features[0]["geometry"], first
+        for feature in collection["features"]:
+            assert not any(key == "_ts" or key.startswith("@")
+                           for key in feature["properties"]), feature
+        assert collection["features"][4] == {
+            "type": "Feature", "id": "node/99",
+            "properties": {"id": "node/99"},
+            "geometry": meta_features[4]["geometry"]}, collection["features"][4]
+        # tags win over meta of the same name, the id over both (osmtogeojson)
+        clash_path = os.path.join(scratch_dir, "clash.ndjson")
+        with open(clash_path, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "Feature", "properties": {
+                "user": "tag", "id": "tag", "@user": "meta",
+                "@id": "node/7", "_ts": 1},
+                "geometry": {"type": "Point", "coordinates": [0, 0]}}) + "\n")
+        write_geojson(clash_path, geojson_path)
+        with open(geojson_path, encoding="utf-8") as f:
+            clash = json.load(f)["features"][0]["properties"]
+        assert clash == {"user": "tag", "id": "node/7"}, clash
+        empty_path = os.path.join(scratch_dir, "empty.ndjson")
+        open(empty_path, "w").close()
+        write_geojson(empty_path, geojson_path)
+        with open(geojson_path, encoding="utf-8") as f:
+            assert json.load(f) == {"type": "FeatureCollection", "features": []}
 
         # and that convert() actually consults it: three closed rings, one shape
         area_source_path = os.path.join(scratch_dir, "areas.json")

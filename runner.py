@@ -8,8 +8,8 @@ import os
 import queue
 
 from bake import stage_bake
-from config import RUNNING, log
-from convert import convert
+from config import FORMATS, RUNNING, log
+from convert import convert, write_geojson
 from errors import Aborted, StageError
 from overpass import classify_error, stage_fetch
 from spool import (job_directory, list_jobs, progress_writer, read_job,
@@ -56,6 +56,9 @@ def run_job(job_id: str) -> None:
             # fail here with the real cause; tippecanoe would exit nonzero
             # with "Did not read any valid geometries" two stages later
             raise StageError("query matched no elements")
+        if "geojson" in (job.get("formats") or []):
+            write_geojson(os.path.join(job_dir, "data.ndjson"),
+                          os.path.join(job_dir, FORMATS["geojson"]))
 
         set_state(job, "baking")
         stage_bake(job, job_dir)
