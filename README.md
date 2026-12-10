@@ -7,6 +7,7 @@ A small HTTP service that runs an Overpass query and turns the result into a PMT
 1. Send an Overpass query to `POST /jobs`. The service queues a job for it.
 2. Check `GET /jobs/:id` until the job is `done`.
 3. Download the archive from `/jobs/:id/output.pmtiles`.
+4. To also get the data as files, add `"formats": ["geojson", "gpkg", "shapefile"]` to the job (any subset). Download each from `/jobs/:id/data.geojson`, `/jobs/:id/data.gpkg` or `/jobs/:id/data.shp.zip`.
 
 Full API reference: [API.md](API.md).
 

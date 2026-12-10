@@ -23,6 +23,7 @@ GET    /jobs/:id/stats.json         dataset stats (schema below)
 GET    /jobs/:id/data.ndjson        the nd-geojson the archive was baked from
 GET    /jobs/:id/data.geojson       GeoJSON FeatureCollection, when requested
 GET    /jobs/:id/data.gpkg          GeoPackage, when requested
+GET    /jobs/:id/data.shp.zip       zipped Shapefiles, when requested
 DELETE /jobs/:id  -> 200 { id, state: "deleted" }
                                     ack: outputs are deleted; aborts if running
 GET    /          browser viewer (also /viewer.html): submit, watch, render
@@ -91,6 +92,22 @@ the spool's current size on disk, `diskFreeBytes` the free space beside it.
     or `other_tags`, and empty or NUL-holding keys go into an
     `other_tags` JSON object column, present only in a table that needs
     it. No spatial index.
+  - `shapefile` → `data.shp.zip`, one shapefile per geometry type
+    present: `data_point` (Point), `data_line` (LineString),
+    `data_polygon` (Polygon and MultiPolygon), each `.shp`, `.shx`,
+    `.dbf`, a WGS84 `.prj` and a `.cpg` (`UTF-8`). Fields, in this
+    order: `id`, the meta keys, the job's `filterableTags` in job order,
+    then every other key, most frequent across the job first, ties by
+    key. A shapefile holds only the fields at least one of its features
+    has. Past 255 fields the least frequent keys are left out, with no
+    catch-all field; `geojson` and `gpkg` carry every tag. Every field is
+    text (`C`). Field names are the key with every character outside
+    `A-Z a-z 0-9 _` replaced by `_`, cut to 10 characters, and given a
+    `_1`, `_2`… suffix when that collides (ignoring case) with an
+    earlier key in that order, so the same key has the same name in
+    every shapefile. `fields.txt`, tab-separated with a `field`/`key`
+    header, maps each field name to its key. Values are cut to 254
+    bytes on a UTF-8 character boundary.
 
 ## Job lifecycle
 

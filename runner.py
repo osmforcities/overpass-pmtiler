@@ -15,6 +15,7 @@ from gpkg import write_gpkg
 from overpass import classify_error, stage_fetch
 from spool import (job_directory, list_jobs, progress_writer, read_job,
                    set_state, sweep)
+from shapefile import write_shapefile
 
 Q = queue.Queue()
 
@@ -63,6 +64,10 @@ def run_job(job_id: str) -> None:
         if "gpkg" in (job.get("formats") or []):
             write_gpkg(os.path.join(job_dir, "data.ndjson"),
                        os.path.join(job_dir, FORMATS["gpkg"]))
+        if "shapefile" in (job.get("formats") or []):
+            write_shapefile(os.path.join(job_dir, "data.ndjson"),
+                            os.path.join(job_dir, FORMATS["shapefile"]),
+                            job.get("filterableTags") or [])
 
         set_state(job, "baking")
         stage_bake(job, job_dir)
