@@ -35,10 +35,34 @@ OUTPUTS = {
     "data.ndjson": "application/x-ndjson",
     "data.geojson": "application/geo+json",
     "data.gpkg": "application/geopackage+sqlite3",
+    "data.shp.zip": "application/zip",
 }
-FORMATS = {"geojson": "data.geojson",  # formats request field -> output name
-           "gpkg": "data.gpkg"}
+FORMATS = {  # formats request field -> output name
+    "geojson": "data.geojson",
+    "gpkg": "data.gpkg",
+    "shapefile": "data.shp.zip",
+}
 META_KEYS = ("@user", "@uid", "@timestamp", "@version", "@changeset")
+# Sources: osmforcities accessibility and template keys, HOT Export Tool, GDAL osmconf.ini
+SHAPEFILE_KEYS = (
+    "wheelchair", "wheelchair:description", "toilets:wheelchair",
+    "tactile_paving", "kerb", "ramp", "ramp:wheelchair", "handrail",
+    "step_count", "incline", "surface", "smoothness", "width", "lit",
+    "traffic_signals:sound", "traffic_signals:vibration", "changing_table",
+    "entrance", "automatic_door", "hearing_loop",
+    "amenity", "shop", "healthcare", "healthcare:speciality", "emergency",
+    "leisure", "sport", "tourism", "office", "craft", "public_transport",
+    "railway", "highway", "building", "man_made", "historic", "heritage",
+    "operator", "operator:type", "brand", "network", "access", "fee",
+    "capacity", "opening_hours", "cuisine", "covered", "shelter", "bench",
+    "crossing", "crossing:markings", "footway", "sidewalk", "cycleway",
+    "maxspeed", "oneway", "parking", "social_facility", "internet_access",
+    "outdoor_seating", "takeaway", "delivery",
+    "addr:housenumber", "addr:street", "addr:postcode", "addr:city",
+    "name", "ref", "address", "is_in", "place", "barrier", "waterway",
+    "aerialway", "type", "aeroway", "admin_level", "boundary", "geological",
+    "land_area", "landuse", "military", "natural",
+)
 
 DAY = 86400
 BANDS = (90 * DAY, 365 * DAY, 730 * DAY)  # emitted as stats recencyBandsDays
