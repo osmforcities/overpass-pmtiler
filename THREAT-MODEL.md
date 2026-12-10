@@ -5,7 +5,7 @@ OpenStreetMap, and this service ingests whatever they wrote. What can an
 attacker reach by putting hostile content into tags, names, or geometry —
 and what stops them?
 
-Reviewed 2026-12-10 against the `formats` job option (`data.geojson` written from `data.ndjson`).
+Reviewed 2026-12-10 against the `formats` job option (`data.geojson` and `data.gpkg` written from `data.ndjson`).
 
 ## Trust boundaries
 
@@ -36,6 +36,9 @@ Overpass.
   data-derived bytes it sees are JSON *string values* inside well-formed
   ndjson the converter itself serialized. `data.geojson` is the same
   features read back with `json.loads` and rewritten with `json.dumps`.
+  `data.gpkg` binds every tag value as a sqlite3 parameter; tag keys become
+  column names only inside double quotes with `"` doubled, and keys SQLite
+  cannot name (empty, NUL) go into a JSON column instead.
   tile-join, also a fixed argv
   list, only reads archives tippecanoe just wrote. So does tippecanoe-decode,
   whose `--stats` output (tile coordinates, sizes, per-layer counts, no

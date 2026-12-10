@@ -9,6 +9,8 @@ import re
 import http.server
 import shutil
 import socket
+import sqlite3
+import struct
 import threading
 import time
 
@@ -19,6 +21,7 @@ from config import DAY, now_iso
 from convert import (OVERLAP_CELL_SIZES_M, brace_delta, cell_overlap, convert,
                      is_area, local_density_per_km2, write_geojson)
 from errors import Aborted, StageError
+from gpkg import write_gpkg
 from overpass import (apply_settings, classify_error, head_error,
                       html_error, tail_runtime_error)
 from runner import Q, recover, run_job
@@ -240,6 +243,37 @@ REMARK_TAG_BODY = '''{
 '''
 
 
+def decode_gpkg_geometry(blob: bytes) -> list:
+    """GeoPackage binary with an xy envelope -> GeoJSON-style coordinates."""
+    assert blob[:4] == b"GP\x00\x03", blob[:8]
+    offset = 40
+
+    def read(fmt):
+        nonlocal offset
+        values = struct.unpack_from("<" + fmt, blob, offset)
+        offset += struct.calcsize("<" + fmt)
+        return values
+
+    def points():
+        return [list(read("dd")) for _ in range(read("I")[0])]
+
+    def geometry():
+        byte_order, kind = read("BI")
+        assert byte_order == 1, byte_order
+        if kind == 1:
+            return list(read("dd"))
+        if kind == 2:
+            return points()
+        if kind == 3:
+            return [points() for _ in range(read("I")[0])]
+        assert kind == 6, kind
+        return [geometry() for _ in range(read("I")[0])]
+
+    decoded = geometry()
+    assert offset == len(blob), (offset, len(blob))
+    return decoded
+
+
 def selftest():
     scratch_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                ".selftest")
@@ -432,6 +466,85 @@ def selftest():
         write_geojson(empty_path, geojson_path)
         with open(geojson_path, encoding="utf-8") as f:
             assert json.load(f) == {"type": "FeatureCollection", "features": []}
+
+        # gpkg format: GeoPackage 1.3 layout, one table per geometry type
+        gpkg_path = os.path.join(scratch_dir, "data.gpkg")
+        write_gpkg(meta_output_path, gpkg_path)
+        db = sqlite3.connect(gpkg_path)
+        assert db.execute("PRAGMA application_id").fetchone() == (0x47504B47,)
+        assert db.execute("PRAGMA user_version").fetchone() == (10300,)
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert sorted(row[0] for row in db.execute(
+            "SELECT srs_id FROM gpkg_spatial_ref_sys")) == [-1, 0, 4326]
+        layer_of = {"Point": "points", "LineString": "lines",
+                    "Polygon": "polygons", "MultiPolygon": "polygons"}
+        expected_layers = sorted({layer_of[f["geometry"]["type"]]
+                                  for f in meta_features})
+        assert len(expected_layers) > 1, expected_layers
+        assert db.execute(
+            "SELECT table_name, column_name, geometry_type_name, srs_id"
+            " FROM gpkg_geometry_columns ORDER BY table_name").fetchall() == [
+            (layer, "geom", {"points": "POINT", "lines": "LINESTRING",
+                             "polygons": "MULTIPOLYGON"}[layer], 4326)
+            for layer in expected_layers]
+        assert [row[0] for row in db.execute(
+            "SELECT table_name FROM gpkg_contents WHERE data_type = 'features'"
+            " ORDER BY table_name")] == expected_layers
+        for feature in meta_features:
+            layer = layer_of[feature["geometry"]["type"]]
+            blob, row_id = db.execute(
+                "SELECT geom, id FROM %s WHERE id = ?" % layer,
+                (feature["properties"]["@id"],)).fetchone()
+            geometry = feature["geometry"]
+            expected = ([geometry["coordinates"]]
+                        if geometry["type"] == "Polygon"
+                        else geometry["coordinates"])
+            assert decode_gpkg_geometry(blob) == expected, (row_id, blob)
+            min_x, max_x, min_y, max_y = struct.unpack_from("<4d", blob, 8)
+            assert db.execute(
+                "SELECT min_x <= ? AND max_x >= ? AND min_y <= ? AND max_y >= ?"
+                " FROM gpkg_contents WHERE table_name = ?",
+                (min_x, max_x, min_y, max_y, layer)).fetchone() == (1,)
+        way = db.execute("SELECT user, changeset, version, typeof(version),"
+                         " timestamp"
+                         " FROM %s WHERE id = 'way/1'"
+                         % layer_of[meta_features[0]["geometry"]["type"]]
+                         ).fetchone()
+        assert way == ("ada", 11, 3, "integer", "2026-08-01T00:00:00Z"), way
+        db.close()
+        # one geometry type in, one layer out; awkward keys stay readable
+        awkward_path = os.path.join(scratch_dir, "awkward.ndjson")
+        many_keys = {"zz%04d" % i: "v" for i in range(2100)}
+        with open(awkward_path, "w", encoding="utf-8") as f:
+            for properties in (
+                    dict(many_keys, **{"@id": "node/1", "_ts": 1}),
+                    {"@id": "node/2", "_ts": 1, "Name": "upper", "name": "lower",
+                     'q"uote': "x", "": "empty", "nul\x00key": "n",
+                     "FID": "tag", "@version": 4}):
+                f.write(json.dumps({"type": "Feature", "properties": properties,
+                                    "geometry": {"type": "Point",
+                                                 "coordinates": [1.5, -2]}})
+                        + "\n")
+        write_gpkg(awkward_path, gpkg_path)
+        db = sqlite3.connect(gpkg_path)
+        assert [row[0] for row in db.execute(
+            "SELECT table_name FROM gpkg_contents")] == ["points"]
+        columns = [row[1] for row in db.execute("PRAGMA table_info(points)")]
+        assert len(columns) == 2000 and columns[:3] == ["fid", "geom", "id"]
+        assert columns[-1] == "other_tags", columns[-5:]
+        row = dict(zip(columns, db.execute(
+            "SELECT * FROM points WHERE id = 'node/2'").fetchone()))
+        assert row['q"uote'] == "x" and row["version"] == 4, row
+        assert decode_gpkg_geometry(row["geom"]) == [1.5, -2], row["geom"]
+        assert row["Name"] == "upper", row
+        assert json.loads(row["other_tags"]) == {
+            "": "empty", "nul\x00key": "n", "FID": "tag", "name": "lower"}
+        overflowed = json.loads(db.execute(
+            "SELECT other_tags FROM points WHERE id = 'node/1'").fetchone()[0])
+        assert len(overflowed) + sum(
+            column.startswith("zz") for column in columns) == 2100, overflowed
+        db.close()
 
         # and that convert() actually consults it: three closed rings, one shape
         area_source_path = os.path.join(scratch_dir, "areas.json")
