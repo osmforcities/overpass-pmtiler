@@ -19,6 +19,7 @@ import zipfile
 
 import config
 import overpass
+import runner
 from bake import PROGRESS_RE, validate_pmtiles
 from config import DAY, now_iso
 from convert import (OVERLAP_CELL_SIZES_M, brace_delta, cell_overlap, convert,
@@ -1027,6 +1028,43 @@ def selftest():
                 assert calls[1] == calls[0].replace(" -zg ", " -z14 "), calls
                 assert calls[3] == "tippecanoe-decode --stats sparse.pmtiles", \
                     calls
+
+                # a failing format writer leaves the other formats and the
+                # bake running, its partial output removed; Aborted still
+                # stops the job
+                real_write_gpkg = runner.write_gpkg
+                for jid, error in (
+                        ("gpkg-oserror", OSError("disk full")),
+                        ("gpkg-stage", StageError("too many columns")),
+                        ("gpkg-abort", Aborted("gpkg-abort"))):
+                    def broken_write_gpkg(ndjson_path, output_path,
+                                          error=error):
+                        for path in (output_path, output_path + ".tmp"):
+                            with open(path, "w") as f:
+                                f.write("partial")
+                        raise error
+                    runner.write_gpkg = broken_write_gpkg
+                    try:
+                        create_job({"id": jid, "query": "way;out;",
+                                    "formats": ["geojson", "gpkg",
+                                                "shapefile"],
+                                    "state": "queued",
+                                    "startedAt": now_iso()})
+                        run_job(jid)
+                    finally:
+                        runner.write_gpkg = real_write_gpkg
+                    job = read_job(jid)
+                    names = set(os.listdir(job_directory(jid)))
+                    if isinstance(error, Aborted):
+                        assert job["state"] == "converting", job
+                        assert "output.pmtiles" not in names, names
+                        continue
+                    assert job["state"] == "done", job
+                    assert job["formatErrors"] == {
+                        "gpkg": "%s: %s" % (type(error).__name__, error)}, job
+                    assert {"output.pmtiles", "data.geojson",
+                            "data.shp.zip"} <= names, names
+                    assert not {"data.gpkg", "data.gpkg.tmp"} & names, names
 
                 # a full bake reaching z14 gets z9-z13 rebaked with only the
                 # drawn keys and z14+ with every tag, joined after its own

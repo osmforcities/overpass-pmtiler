@@ -17,7 +17,8 @@ GET    /status    -> { version, uptimeSeconds, queueDepth, jobStates,
 GET    /jobs      -> [ { id, state, startedAt, progress?, errorKind? } ]
                                                                newest first
 GET    /jobs/:id  -> { id, state, startedAt,
-                       progress?, error?, errorKind?, stats? }
+                       progress?, error?, errorKind?, stats?,
+                       formatErrors? }
 GET    /jobs/:id/output.pmtiles     the archive (Range supported)
 GET    /jobs/:id/stats.json         dataset stats (schema below)
 GET    /jobs/:id/data.ndjson        the nd-geojson the archive was baked from
@@ -33,8 +34,9 @@ Every `GET` also answers `HEAD`. Errors are JSON `{ error }` with a
 human-readable message: `400` validation (including a body that is not a
 JSON object or a missing/invalid `Content-Length`), `413` body too large, `404`
 unknown route, unknown job, an output not written yet
-(`"output.pmtiles not ready (state baking)"`), or a format output the job
-did not request (`"data.geojson not requested"`). Range requests take a
+(`"output.pmtiles not ready (state baking)"`), a format output the job
+did not request (`"data.geojson not requested"`), or a format output whose
+writer failed (`"data.gpkg failed: OSError: disk full"`). Range requests take a
 single range (a multi-range request gets the full body); an unsatisfiable
 one gets `416` with `Content-Range: bytes */<size>`.
 
@@ -146,6 +148,11 @@ States: `queued → fetching → converting → baking → done`, or `failed`.
   the requested `formats` outputs after converting, `output.pmtiles` after
   baking. Only `done` guarantees all of them; an output not yet written
   answers `404` "not ready".
+- A requested format that fails to write does not fail the job: its
+  output is left out, the job goes on to bake and can still end `done`.
+  `formatErrors` maps each failed format name to its error text
+  (`{"gpkg": "OSError: disk full"}`); it is absent when every format was
+  written.
 - `failed` carries the Overpass (or stage) error text in `error`. When a
   fetch-stage failure is recognizably an over-the-ceiling refusal
   (areas-dispatcher refusal or `[maxsize:]` out-of-memory),

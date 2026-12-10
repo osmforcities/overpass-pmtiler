@@ -58,16 +58,7 @@ def run_job(job_id: str) -> None:
             # fail here with the real cause; tippecanoe would exit nonzero
             # with "Did not read any valid geometries" two stages later
             raise StageError("query matched no elements")
-        if "geojson" in (job.get("formats") or []):
-            write_geojson(os.path.join(job_dir, "data.ndjson"),
-                          os.path.join(job_dir, FORMATS["geojson"]))
-        if "gpkg" in (job.get("formats") or []):
-            write_gpkg(os.path.join(job_dir, "data.ndjson"),
-                       os.path.join(job_dir, FORMATS["gpkg"]))
-        if "shapefile" in (job.get("formats") or []):
-            write_shapefile(os.path.join(job_dir, "data.ndjson"),
-                            os.path.join(job_dir, FORMATS["shapefile"]),
-                            job.get("filterableTags") or [])
+        write_formats(job, job_dir)
 
         set_state(job, "baking")
         stage_bake(job, job_dir)
@@ -78,6 +69,32 @@ def run_job(job_id: str) -> None:
         fail(job, str(error), transient=error.transient)
     except Exception as error:
         fail(job, "%s: %s" % (type(error).__name__, error))
+
+
+def write_formats(job: dict, job_dir: str) -> None:
+    """Each requested format on its own: a failed one is recorded in
+    formatErrors, its partial output removed, and the job goes on to bake."""
+    ndjson_path = os.path.join(job_dir, "data.ndjson")
+    writers = {
+        "geojson": lambda path: write_geojson(ndjson_path, path),
+        "gpkg": lambda path: write_gpkg(ndjson_path, path),
+        "shapefile": lambda path: write_shapefile(
+            ndjson_path, path, job.get("filterableTags") or []),
+    }
+    job.pop("formatErrors", None)
+    for name in job.get("formats") or []:
+        output_path = os.path.join(job_dir, FORMATS[name])
+        try:
+            writers[name](output_path)
+        except Aborted:
+            raise
+        except Exception as error:
+            text = "%s: %s" % (type(error).__name__, error)
+            job.setdefault("formatErrors", {})[name] = text
+            log("job", job["id"], name, "failed:", text[:200])
+            for path in (output_path, output_path + ".tmp"):
+                if os.path.exists(path):
+                    os.remove(path)
 
 
 def fail(job: dict, error: str, transient: bool = False) -> None:
