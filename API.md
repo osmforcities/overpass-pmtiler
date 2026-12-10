@@ -7,7 +7,7 @@ anything not stated here is an implementation detail free to change.
 
 ```
 POST   /jobs      { id, query, maxsize?, timeout?, filterableTags?,
-                    keepMeta?, ageBandsDays? }
+                    keepMeta?, ageBandsDays?, formats? }
                   -> 202 { id, state: "queued" }
                   -> 200 { id, state }        idempotent resubmit of a known id
                   -> 400 / 413                validation failures
@@ -21,6 +21,7 @@ GET    /jobs/:id  -> { id, state, startedAt,
 GET    /jobs/:id/output.pmtiles     the archive (Range supported)
 GET    /jobs/:id/stats.json         dataset stats (schema below)
 GET    /jobs/:id/data.ndjson        the nd-geojson the archive was baked from
+GET    /jobs/:id/data.geojson       GeoJSON FeatureCollection, when requested
 DELETE /jobs/:id  -> 200 { id, state: "deleted" }
                                     ack: outputs are deleted; aborts if running
 GET    /          browser viewer (also /viewer.html): submit, watch, render
@@ -29,8 +30,9 @@ GET    /          browser viewer (also /viewer.html): submit, watch, render
 Every `GET` also answers `HEAD`. Errors are JSON `{ error }` with a
 human-readable message: `400` validation (including a body that is not a
 JSON object or a missing/invalid `Content-Length`), `413` body too large, `404`
-unknown route, unknown job, or an output not written yet
-(`"output.pmtiles not ready (state baking)"`). Range requests take a
+unknown route, unknown job, an output not written yet
+(`"output.pmtiles not ready (state baking)"`), or a format output the job
+did not request (`"data.geojson not requested"`). Range requests take a
 single range (a multi-range request gets the full body); an unsatisfiable
 one gets `416` with `Content-Range: bytes */<size>`.
 
@@ -68,6 +70,15 @@ the spool's current size on disk, `diskFreeBytes` the free space beside it.
   bucket per cutoff plus a final "older" bucket. Undated features
   (member nodes, timestamp-less elements) count in the final bucket —
   unlike `editRecencyBands`, which counts dated elements only.
+- `formats` — optional list of extra download outputs, each written from
+  `data.ndjson` during converting. An unknown value is a `400`; without
+  `formats` the outputs are unchanged. Accepted values:
+  - `geojson` → `data.geojson`, one FeatureCollection with
+    osmtogeojson's flat properties: the raw OSM tags, plus `id`
+    (`"way/123"`, also the feature's top-level `id`), plus, for a
+    `keepMeta` job, `user`, `uid`, `timestamp`, `version`, `changeset`.
+    `_ts` is dropped. A tag sharing a meta key's name wins over the
+    meta value; `id` wins over both.
 
 ## Job lifecycle
 
@@ -77,9 +88,10 @@ States: `queued → fetching → converting → baking → done`, or `failed`.
   change: `{stage, bytes}` while fetching (no total — Overpass answers
   chunked), `{stage, features, bytes, total, pct}` while converting,
   `{stage, pct}` while baking. Poll it; nothing is pushed.
-- Outputs appear as their stage finishes: `stats.json` and `data.ndjson`
-  after converting, `output.pmtiles` after baking. Only `done` guarantees
-  all three; an output not yet written answers `404` "not ready".
+- Outputs appear as their stage finishes: `stats.json`, `data.ndjson` and
+  the requested `formats` outputs after converting, `output.pmtiles` after
+  baking. Only `done` guarantees all of them; an output not yet written
+  answers `404` "not ready".
 - `failed` carries the Overpass (or stage) error text in `error`. When a
   fetch-stage failure is recognizably an over-the-ceiling refusal
   (areas-dispatcher refusal or `[maxsize:]` out-of-memory),

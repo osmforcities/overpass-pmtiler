@@ -33,7 +33,10 @@ OUTPUTS = {
     "output.pmtiles": "application/octet-stream",
     "stats.json": "application/json",
     "data.ndjson": "application/x-ndjson",
+    "data.geojson": "application/geo+json",
 }
+FORMATS = {"geojson": "data.geojson"}  # formats request field -> output name
+META_KEYS = ("@user", "@uid", "@timestamp", "@version", "@changeset")
 
 DAY = 86400
 BANDS = (90 * DAY, 365 * DAY, 730 * DAY)  # emitted as stats recencyBandsDays

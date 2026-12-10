@@ -20,7 +20,7 @@ import re
 import subprocess
 
 import config
-from config import log
+from config import META_KEYS, log
 from errors import StageError
 from spool import progress_writer, write_job
 
@@ -230,8 +230,7 @@ def run_tippecanoe(job: dict, job_dir: str, output: str,
     if job.get("keepMeta"):
         # Editor metadata is an nd-geojson-only affordance: keep the tiles
         # byte-identical to a non-keepMeta bake
-        for meta_key in ("@user", "@uid", "@timestamp", "@version",
-                         "@changeset"):
+        for meta_key in META_KEYS:
             command += ["-x", meta_key]
     command += ["-o", os.path.join(job_dir, output),
                 os.path.join(job_dir, "data.ndjson")]

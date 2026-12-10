@@ -5,7 +5,7 @@ OpenStreetMap, and this service ingests whatever they wrote. What can an
 attacker reach by putting hostile content into tags, names, or geometry —
 and what stops them?
 
-Reviewed 2026-11-12 against the even-density bake (tippecanoe-decode added to the bake stage, probe passes without the tile size limit).
+Reviewed 2026-12-10 against the `formats` job option (`data.geojson` written from `data.ndjson`).
 
 ## Trust boundaries
 
@@ -34,7 +34,9 @@ Overpass.
   data anywhere. Elements are parsed with `json.loads` only; tippecanoe is
   invoked with a fixed argv list (never `shell=True`), and the only
   data-derived bytes it sees are JSON *string values* inside well-formed
-  ndjson the converter itself serialized. tile-join, also a fixed argv
+  ndjson the converter itself serialized. `data.geojson` is the same
+  features read back with `json.loads` and rewritten with `json.dumps`.
+  tile-join, also a fixed argv
   list, only reads archives tippecanoe just wrote. So does tippecanoe-decode,
   whose `--stats` output (tile coordinates, sizes, per-layer counts, no
   feature data) is parsed with `json.loads`. Remaining exposure is a parser

@@ -189,6 +189,7 @@ JOB = {
     "filterableTags": ["building", "amenity"],
     "keepMeta": True,
     "ageBandsDays": [7, 30, 90],
+    "formats": ["geojson"],
 }
 EXPECTED_FEATURES = 39627
 STATES = {"queued", "fetching", "converting", "baking", "done", "failed"}
@@ -384,6 +385,23 @@ def main():
         # keepMeta was requested: editor metadata rides in the ndjson
         assert b'"@user"' in nd and b'"@timestamp"' in nd, "keepMeta absent"
 
+        # formats: ["geojson"] was requested: flat osmtogeojson keys, no _ts
+        status, headers, gj = call(base, "GET",
+                                   "/jobs/%s/data.geojson" % JOB["id"])
+        assert status == 200, status
+        assert headers["Content-Type"] == "application/geo+json", headers
+        collection = json.loads(gj)
+        assert collection["type"] == "FeatureCollection", gj[:200]
+        assert len(collection["features"]) == stats["features"]
+        for feature in collection["features"]:
+            properties = feature["properties"]
+            assert feature["id"] == properties["id"], feature
+            assert not any(key == "_ts" or key.startswith("@")
+                           for key in properties), feature
+        assert any("user" in feature["properties"]
+                   and "timestamp" in feature["properties"]
+                   for feature in collection["features"]), "meta not mapped"
+
         arc = "/jobs/%s/output.pmtiles" % JOB["id"]
         status, headers, archive = call(base, "GET", arc)
         assert status == 200, status
@@ -457,6 +475,11 @@ def main():
         assert call(base, "POST", "/jobs",
                     {"id": "ok", "query": "x",
                      "ageBandsDays": []})[0] == 400  # empty list is a mistake
+        for bad_formats in ("geojson", ["shapefile"], [1]):
+            status, _, body = call(base, "POST", "/jobs",
+                                   {"id": "ok", "query": "x",
+                                    "formats": bad_formats})
+            assert status == 400 and "formats" in json.loads(body)["error"], body
         # int() would truncate 100.5 and turn true into 1
         for bad_int in (100.5, True, "100"):
             for key in ("maxsize", "timeout"):
@@ -677,6 +700,12 @@ def main():
 
             job, _ = poll(base, next_job["id"])
             assert job["state"] == "done", job
+            # no formats requested: no extra output, and the route says why
+            status, _, body = call(base, "GET",
+                                   "/jobs/%s/data.geojson" % next_job["id"])
+            assert status == 404 and b"not requested" in body, body
+            assert sorted(os.listdir(os.path.join(SPOOL, next_job["id"]))) == [
+                "data.ndjson", "job.json", "output.pmtiles", "stats.json"]
             for deleted in (fetching, baking):
                 assert call(base, "GET", "/jobs/" + deleted["id"])[0] == 404
                 assert not os.path.exists(os.path.join(SPOOL, deleted["id"]))

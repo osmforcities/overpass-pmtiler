@@ -11,7 +11,7 @@ import threading
 import time
 
 import config
-from config import (HERE, ID_RE, MAX_AGE_BANDS, MAX_FILTER_KEYS, MAX_MAXSIZE, MAX_QUERY,
+from config import (FORMATS, HERE, ID_RE, MAX_AGE_BANDS, MAX_FILTER_KEYS, MAX_MAXSIZE, MAX_QUERY,
                     MAX_TIMEOUT, OUTPUTS, RELEASE, log, now_iso)
 from runner import Q, recover, worker
 from spool import create_job, job_directory, list_jobs, read_job, sweep
@@ -120,6 +120,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_error_json(
                 400, "ageBandsDays must be an ascending list of up to %d "
                 "day cutoffs" % MAX_AGE_BANDS)
+        formats = request.get("formats")
+        if formats is not None and not (
+                isinstance(formats, list)
+                and all(isinstance(name, str) and name in FORMATS
+                        for name in formats)):
+            return self.send_error_json(
+                400, "formats must be a list of: %s" % ", ".join(FORMATS))
 
         with CREATE_LOCK:
             existing = read_job(job_id)
@@ -130,6 +137,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         "timeout": timeout, "filterableTags": filterable_tags,
                         "keepMeta": bool(keep_meta),
                         "ageBandsDays": age_bands_days,
+                        "formats": formats,
                         "state": "queued",
                         "startedAt": now_iso(), "error": None, "stats": None})
             Q.put(job_id)
@@ -190,6 +198,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(200, view)
         if output_name not in OUTPUTS:
             return self.send_error_json(404, "not found")
+        requested = [FORMATS[name] for name in job.get("formats") or []]
+        if output_name in FORMATS.values() and output_name not in requested:
+            return self.send_error_json(404, "%s not requested" % output_name)
         path = os.path.join(job_directory(job_id), output_name)
         if not os.path.isfile(path):
             return self.send_error_json(
