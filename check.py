@@ -45,6 +45,7 @@ laptop over the SSH tunnel within 5% at every stage -- the pipeline is not
 sensitive to where it runs.
 """
 import http.client
+import io
 import json
 import os
 import re
@@ -57,6 +58,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 
 LIVE = "--offline" not in sys.argv
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -190,7 +192,7 @@ JOB = {
     "filterableTags": ["building", "amenity"],
     "keepMeta": True,
     "ageBandsDays": [7, 30, 90],
-    "formats": ["geojson", "gpkg"],
+    "formats": ["geojson", "gpkg", "shapefile"],
 }
 EXPECTED_FEATURES = 39627
 STATES = {"queued", "fetching", "converting", "baking", "done", "failed"}
@@ -421,6 +423,29 @@ def main():
             for (blob,) in db.execute("SELECT geom FROM %s" % layer):
                 assert blob[:4] == b"GP\x00\x03", blob[:8]
         db.close()
+        # shapefile: one .shp/.shx/.dbf set per geometry type, fields.txt
+        status, headers, body = call(base, "GET",
+                                     "/jobs/%s/data.shp.zip" % JOB["id"])
+        assert status == 200, status
+        assert headers["Content-Type"] == "application/zip", headers
+        with zipfile.ZipFile(io.BytesIO(body)) as shapefile:
+            names = shapefile.namelist()
+            layers = {name[:-4] for name in names if name.endswith(".shp")}
+            assert layers and layers <= {"data_point", "data_line",
+                                         "data_polygon"}, names
+            assert sorted(names) == sorted(
+                ["fields.txt"] + [layer + extension for layer in layers
+                                  for extension in (".shp", ".shx", ".dbf",
+                                                    ".prj", ".cpg")]), names
+            records = 0
+            for layer in layers:
+                assert shapefile.read(layer + ".shp")[:4] == b"\x00\x00\x27\x0a"
+                records += int.from_bytes(
+                    shapefile.read(layer + ".dbf")[4:8], "little")
+            assert records == stats["features"], records
+            field_lines = shapefile.read("fields.txt").decode().splitlines()
+            assert field_lines[0] == "field\tkey", field_lines[:2]
+            assert "id\tid" in field_lines, field_lines[:2]
 
         arc = "/jobs/%s/output.pmtiles" % JOB["id"]
         status, headers, archive = call(base, "GET", arc)
@@ -495,7 +520,7 @@ def main():
         assert call(base, "POST", "/jobs",
                     {"id": "ok", "query": "x",
                      "ageBandsDays": []})[0] == 400  # empty list is a mistake
-        for bad_formats in ("geojson", ["shapefile"], [1]):
+        for bad_formats in ("geojson", ["kml"], ["csv"], [1]):
             status, _, body = call(base, "POST", "/jobs",
                                    {"id": "ok", "query": "x",
                                     "formats": bad_formats})
@@ -730,6 +755,26 @@ def main():
                 assert call(base, "GET", "/jobs/" + deleted["id"])[0] == 404
                 assert not os.path.exists(os.path.join(SPOOL, deleted["id"]))
             print("delete mid-run: fetching and baking aborted, next job done")
+
+        # --- a failed format: the record the runner leaves (selftest forces
+        # the writer failure), served as formatErrors and a "failed" 404
+        failed_format = {"id": "check-format-failed", "state": "done",
+                         "startedAt": "2026-01-01T00:00:00+00:00",
+                         "formats": ["gpkg"],
+                         "formatErrors": {"gpkg": "OSError: disk full"}}
+        os.makedirs(os.path.join(SPOOL, failed_format["id"]))
+        with open(os.path.join(SPOOL, failed_format["id"], "job.json"),
+                  "w") as f:
+            json.dump(failed_format, f)
+        status, job = get_json(base, "/jobs/" + failed_format["id"])
+        assert status == 200 and job["state"] == "done", job
+        assert job["formatErrors"] == {"gpkg": "OSError: disk full"}, job
+        status, _, body = call(base, "GET",
+                               "/jobs/%s/data.gpkg" % failed_format["id"])
+        assert status == 404 and json.loads(body) == {
+            "error": "data.gpkg failed: OSError: disk full"}, body
+        assert "formatErrors" not in get_json(base, "/jobs/" + JOB["id"])[1]
+        print("failed format: job done, formatErrors and 404 served")
 
         # --- delete = ack + cleanup
         status, _, body = call(base, "DELETE", "/jobs/" + JOB["id"])
