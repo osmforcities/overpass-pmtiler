@@ -756,6 +756,26 @@ def main():
                 assert not os.path.exists(os.path.join(SPOOL, deleted["id"]))
             print("delete mid-run: fetching and baking aborted, next job done")
 
+        # --- a failed format: the record the runner leaves (selftest forces
+        # the writer failure), served as formatErrors and a "failed" 404
+        failed_format = {"id": "check-format-failed", "state": "done",
+                         "startedAt": "2026-01-01T00:00:00+00:00",
+                         "formats": ["gpkg"],
+                         "formatErrors": {"gpkg": "OSError: disk full"}}
+        os.makedirs(os.path.join(SPOOL, failed_format["id"]))
+        with open(os.path.join(SPOOL, failed_format["id"], "job.json"),
+                  "w") as f:
+            json.dump(failed_format, f)
+        status, job = get_json(base, "/jobs/" + failed_format["id"])
+        assert status == 200 and job["state"] == "done", job
+        assert job["formatErrors"] == {"gpkg": "OSError: disk full"}, job
+        status, _, body = call(base, "GET",
+                               "/jobs/%s/data.gpkg" % failed_format["id"])
+        assert status == 404 and json.loads(body) == {
+            "error": "data.gpkg failed: OSError: disk full"}, body
+        assert "formatErrors" not in get_json(base, "/jobs/" + JOB["id"])[1]
+        print("failed format: job done, formatErrors and 404 served")
+
         # --- delete = ack + cleanup
         status, _, body = call(base, "DELETE", "/jobs/" + JOB["id"])
         assert status == 200 and json.loads(body) == {
