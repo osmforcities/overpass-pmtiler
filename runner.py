@@ -11,6 +11,7 @@ from bake import stage_bake
 from config import FORMATS, RUNNING, log
 from convert import convert, write_geojson
 from errors import Aborted, StageError
+from gpkg import write_gpkg
 from overpass import classify_error, stage_fetch
 from spool import (job_directory, list_jobs, progress_writer, read_job,
                    set_state, sweep)
@@ -59,6 +60,9 @@ def run_job(job_id: str) -> None:
         if "geojson" in (job.get("formats") or []):
             write_geojson(os.path.join(job_dir, "data.ndjson"),
                           os.path.join(job_dir, FORMATS["geojson"]))
+        if "gpkg" in (job.get("formats") or []):
+            write_gpkg(os.path.join(job_dir, "data.ndjson"),
+                       os.path.join(job_dir, FORMATS["gpkg"]))
 
         set_state(job, "baking")
         stage_bake(job, job_dir)

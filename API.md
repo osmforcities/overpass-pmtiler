@@ -22,6 +22,7 @@ GET    /jobs/:id/output.pmtiles     the archive (Range supported)
 GET    /jobs/:id/stats.json         dataset stats (schema below)
 GET    /jobs/:id/data.ndjson        the nd-geojson the archive was baked from
 GET    /jobs/:id/data.geojson       GeoJSON FeatureCollection, when requested
+GET    /jobs/:id/data.gpkg          GeoPackage, when requested
 DELETE /jobs/:id  -> 200 { id, state: "deleted" }
                                     ack: outputs are deleted; aborts if running
 GET    /          browser viewer (also /viewer.html): submit, watch, render
@@ -79,6 +80,17 @@ the spool's current size on disk, `diskFreeBytes` the free space beside it.
     `keepMeta` job, `user`, `uid`, `timestamp`, `version`, `changeset`.
     `_ts` is dropped. A tag sharing a meta key's name wins over the
     meta value; `id` wins over both.
+  - `gpkg` → `data.gpkg`, an OGC GeoPackage 1.3 in EPSG:4326 with one
+    feature table per geometry type present: `points` (`POINT`), `lines`
+    (`LINESTRING`), `polygons` (`MULTIPOLYGON`; a Polygon is stored as a
+    one-part MultiPolygon). Columns: `fid`, `geom`, then the `geojson`
+    properties, one column per key (`INTEGER` when every value in the
+    table is an integer, else `TEXT`), ordered `id` first, then by how
+    many features carry the key. Keys past SQLite's 2000-column limit,
+    keys equal ignoring case to a more frequent key or to `fid`, `geom`
+    or `other_tags`, and empty or NUL-holding keys go into an
+    `other_tags` JSON object column, present only in a table that needs
+    it. No spatial index.
 
 ## Job lifecycle
 

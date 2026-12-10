@@ -612,9 +612,19 @@ def convert(input_path: str, output_path: str,
     }
 
 
+def flat_properties(nd_properties: dict) -> dict:
+    """osmtogeojson's flat properties: meta, then tags over it, then `id`."""
+    properties = {key[1:]: nd_properties[key] for key in META_KEYS
+                  if key in nd_properties}
+    properties.update(
+        (key, value) for key, value in nd_properties.items()
+        if key not in META_KEYS and key not in ("@id", "_ts"))
+    properties["id"] = nd_properties["@id"]
+    return properties
+
+
 def write_geojson(ndjson_path: str, output_path: str) -> None:
-    """data.ndjson -> one GeoJSON FeatureCollection, a line at a time, with
-    osmtogeojson's flat properties: meta, then tags over it, then `id`."""
+    """data.ndjson -> one GeoJSON FeatureCollection, a line at a time."""
     temp_path = output_path + ".tmp"
     with open(ndjson_path, encoding="utf-8") as source, \
             open(temp_path, "w", encoding="utf-8") as out:
@@ -624,16 +634,9 @@ def write_geojson(ndjson_path: str, output_path: str) -> None:
             if not line.strip():
                 continue
             feature = json.loads(line)
-            nd_properties = feature["properties"]
-            feature_id = nd_properties["@id"]
-            properties = {key[1:]: nd_properties[key] for key in META_KEYS
-                          if key in nd_properties}
-            properties.update(
-                (key, value) for key, value in nd_properties.items()
-                if key not in META_KEYS and key not in ("@id", "_ts"))
-            properties["id"] = feature_id
+            properties = flat_properties(feature["properties"])
             out.write(separator + json.dumps(
-                {"type": "Feature", "id": feature_id,
+                {"type": "Feature", "id": properties["id"],
                  "properties": properties, "geometry": feature["geometry"]},
                 separators=(",", ":")))
             separator = ",\n"

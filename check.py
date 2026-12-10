@@ -50,6 +50,7 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -189,7 +190,7 @@ JOB = {
     "filterableTags": ["building", "amenity"],
     "keepMeta": True,
     "ageBandsDays": [7, 30, 90],
-    "formats": ["geojson"],
+    "formats": ["geojson", "gpkg"],
 }
 EXPECTED_FEATURES = 39627
 STATES = {"queued", "fetching", "converting", "baking", "done", "failed"}
@@ -401,6 +402,25 @@ def main():
         assert any("user" in feature["properties"]
                    and "timestamp" in feature["properties"]
                    for feature in collection["features"]), "meta not mapped"
+
+        # formats: ["gpkg"] too: a GeoPackage, one layer per geometry type
+        status, headers, gpkg = call(base, "GET",
+                                     "/jobs/%s/data.gpkg" % JOB["id"])
+        assert status == 200, status
+        assert headers["Content-Type"] == "application/geopackage+sqlite3"
+        db = sqlite3.connect(":memory:")
+        db.deserialize(gpkg)
+        assert db.execute("PRAGMA application_id").fetchone() == (0x47504B47,)
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        layers = dict(db.execute("SELECT table_name, geometry_type_name"
+                                 " FROM gpkg_geometry_columns"))
+        assert set(layers) <= {"points", "lines", "polygons"} and layers
+        assert sum(db.execute("SELECT count(*) FROM %s" % layer).fetchone()[0]
+                   for layer in layers) == stats["features"], layers
+        for layer in layers:
+            for (blob,) in db.execute("SELECT geom FROM %s" % layer):
+                assert blob[:4] == b"GP\x00\x03", blob[:8]
+        db.close()
 
         arc = "/jobs/%s/output.pmtiles" % JOB["id"]
         status, headers, archive = call(base, "GET", arc)
