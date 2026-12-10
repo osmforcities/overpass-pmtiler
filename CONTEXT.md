@@ -10,3 +10,4 @@ The service's own vocabulary, one line per term.
 - **Bake**: the stage that runs tippecanoe over `data.ndjson` (plus tippecanoe-decode and tile-join to rebake it: a split bake for an archive reaching z14, a sparse bake below) to produce the archive. _Avoid:_ build, tile, render.
 - **Archive**: the `output.pmtiles` file a finished job produces. _Avoid:_ tileset, tiles, pmtiles file.
 - **Stats**: the `stats.json` dataset summary written by convert (counts, measures, tag coverage, recency). _Avoid:_ metadata, report, summary.
+- **Local density**: how many points, or areas, sit in the same cell of about 500 m as a typical one, per km2 (`pointsPerKm2`, `areasPerKm2`). _Avoid:_ crowding (that is `cellOverlap`), point density.
