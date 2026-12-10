@@ -2,13 +2,13 @@
 two streaming passes, columns first, then rows.
 
 Columns are osmtogeojson's flat properties, as in data.geojson: `id`, the
-meta keys a keepMeta job carries, then the job's filterableTags and
-config.SHAPEFILE_KEYS, in that fixed order, and only those present in its
-layer.
+meta keys a keepMeta job carries, the job's filterableTags, then every
+other key, most frequent first, ties by key; each layer has only the
+columns some of its features carry.
 
 Shapefile ceilings: one shapefile per geometry type (point, line,
-polygon); values cut to 254 bytes; a .shp past 4 GB fails the job
-(32-bit offsets).
+polygon); 255 fields, the least frequent keys past that dropped; values
+cut to 254 bytes; a .shp past 4 GB fails the job (32-bit offsets).
 """
 import csv
 import io
@@ -21,12 +21,12 @@ import time
 import zipfile
 from collections import Counter
 
-from config import MAX_FILTER_KEYS, META_KEYS, SHAPEFILE_KEYS
+from config import MAX_FILTER_KEYS, META_KEYS
 from convert import flat_properties
 
 META_COLUMNS = tuple(key[1:] for key in META_KEYS)
 MAX_DBF_FIELDS = 255
-assert 1 + len(META_KEYS) + MAX_FILTER_KEYS + len(SHAPEFILE_KEYS) <= MAX_DBF_FIELDS
+assert 1 + len(META_KEYS) + MAX_FILTER_KEYS <= MAX_DBF_FIELDS
 MAX_DBF_VALUE = 254
 SHAPE_TYPES = {"Point": 1, "LineString": 3, "Polygon": 5, "MultiPolygon": 5}
 LAYER_NAMES = {1: "data_point", 3: "data_line", 5: "data_polygon"}
@@ -47,21 +47,24 @@ def write_shapefile(ndjson_path: str, output_path: str,
                     filter_keys: list = ()) -> None:
     """A zip with one shapefile set per geometry type present, plus
     fields.txt mapping each DBF field name to its OSM key."""
-    columns = list(dict.fromkeys(
-        ("id",) + META_COLUMNS + tuple(filter_keys) + SHAPEFILE_KEYS))
-    wanted, widths, records = set(columns), {}, Counter()
+    widths, records, frequency = {}, Counter(), Counter()
     for properties, geometry in read_features(ndjson_path):
         shape_type = SHAPE_TYPES[geometry["type"]]
         records[shape_type] += 1
+        frequency.update(properties.keys())
         layer_widths = widths.setdefault(shape_type, {})
-        for key in properties.keys() & wanted:
+        for key, value in properties.items():
             layer_widths[key] = max(layer_widths.get(key, 1),
-                                    len(dbf_value(properties[key])))
+                                    len(dbf_value(value)))
+    leading = [key for key in dict.fromkeys(
+        ("id",) + META_COLUMNS + tuple(filter_keys)) if key in frequency]
+    rest = sorted(frequency.keys() - set(leading),
+                  key=lambda key: (-frequency[key], key))
+    columns = (leading + rest)[:MAX_DBF_FIELDS]
     layer_columns = {shape_type: [key for key in columns
                                   if key in widths[shape_type]]
                      for shape_type in records}
-    kept = set().union(*layer_columns.values())
-    field_names = short_names([key for key in columns if key in kept])
+    field_names = short_names(columns)
 
     work_dir = os.path.dirname(output_path)
     with tempfile.TemporaryDirectory(dir=work_dir) as scratch:

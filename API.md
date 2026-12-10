@@ -95,41 +95,16 @@ the spool's current size on disk, `diskFreeBytes` the free space beside it.
   - `shapefile` → `data.shp.zip`, one shapefile per geometry type
     present: `data_point` (Point), `data_line` (LineString),
     `data_polygon` (Polygon and MultiPolygon), each `.shp`, `.shx`,
-    `.dbf`, a WGS84 `.prj` and a `.cpg` (`UTF-8`). Fields come from a
-    fixed allow list, in this order, each one only in a shapefile where
-    at least one feature has the key:
-    1. `id` and the meta keys, as in `geojson`
-    2. the job's `filterableTags`, in job order
-    3. accessibility: `wheelchair`, `wheelchair:description`,
-       `toilets:wheelchair`, `tactile_paving`, `kerb`, `ramp`,
-       `ramp:wheelchair`, `handrail`, `step_count`, `incline`,
-       `surface`, `smoothness`, `width`, `lit`, `traffic_signals:sound`,
-       `traffic_signals:vibration`, `changing_table`, `entrance`,
-       `automatic_door`, `hearing_loop`
-    4. keys osmforcities datasets use (template keys and common
-       filters): `amenity`, `shop`, `healthcare`,
-       `healthcare:speciality`, `emergency`, `leisure`, `sport`,
-       `tourism`, `office`, `craft`, `public_transport`, `railway`,
-       `highway`, `building`, `man_made`, `historic`, `heritage`,
-       `operator`, `operator:type`, `brand`, `network`, `access`, `fee`,
-       `capacity`, `opening_hours`, `cuisine`, `covered`, `shelter`,
-       `bench`, `crossing`, `crossing:markings`, `footway`, `sidewalk`,
-       `cycleway`, `maxspeed`, `oneway`, `parking`, `social_facility`,
-       `internet_access`, `outdoor_seating`, `takeaway`, `delivery`
-    5. HOT Export Tool housenumbers theme: `addr:housenumber`,
-       `addr:street`, `addr:postcode`, `addr:city`
-    6. GDAL `osmconf.ini` default attributes (points, lines and
-       multipolygons): `name`, `ref`, `address`, `is_in`, `place`,
-       `barrier`, `waterway`, `aerialway`, `type`, `aeroway`,
-       `admin_level`, `boundary`, `geological`, `land_area`, `landuse`,
-       `military`, `natural`
-
-    Every other key is left out of the shapefile, with no catch-all
-    field; `geojson` and `gpkg` carry every tag. Every field is
+    `.dbf`, a WGS84 `.prj` and a `.cpg` (`UTF-8`). Fields, in this
+    order: `id`, the meta keys, the job's `filterableTags` in job order,
+    then every other key, most frequent across the job first, ties by
+    key. A shapefile holds only the fields at least one of its features
+    has. Past 255 fields the least frequent keys are left out, with no
+    catch-all field; `geojson` and `gpkg` carry every tag. Every field is
     text (`C`). Field names are the key with every character outside
     `A-Z a-z 0-9 _` replaced by `_`, cut to 10 characters, and given a
     `_1`, `_2`… suffix when that collides (ignoring case) with an
-    earlier key in the order above, so the same key has the same name in
+    earlier key in that order, so the same key has the same name in
     every shapefile. `fields.txt`, tab-separated with a `field`/`key`
     header, maps each field name to its key. Values are cut to 254
     bytes on a UTF-8 character boundary.

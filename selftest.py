@@ -30,7 +30,7 @@ from overpass import (apply_settings, classify_error, head_error,
 from runner import Q, recover, run_job
 from spool import (create_job, job_directory, list_jobs, progress_writer,
                    read_job, sweep, write_job)
-from tabular import write_shapefile
+from shapefile import write_shapefile
 
 
 FIXTURE = '''{
@@ -331,7 +331,7 @@ def read_shapefile(archive: zipfile.ZipFile, layer: str) -> tuple:
     return shape_type, bbox, records, fields, rows
 
 
-def check_tabular(scratch_dir: str, meta_ndjson_path: str,
+def check_shapefile(scratch_dir: str, meta_ndjson_path: str,
                   meta_feature_count: int) -> None:
     long_value = "é" * 200
     square = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
@@ -345,7 +345,7 @@ def check_tabular(scratch_dir: str, meta_ndjson_path: str,
          {"type": "Polygon", "coordinates": [square, hole]}),
         ({"@id": "node/2", "@user": "bob", "_ts": 1, "name_en": "d"},
          {"type": "Point", "coordinates": [1.5, -2.25]}),
-        ({"@id": "way/3", "_ts": 1, "highway": "path"},
+        ({"@id": "way/3", "_ts": 1, "highway": "path", "note": "n"},
          {"type": "LineString", "coordinates": [[0, 0], [1, 1], [2, 0]]}),
         ({"@id": "relation/4", "_ts": 1},
          {"type": "MultiPolygon", "coordinates": [[square],
@@ -380,25 +380,25 @@ def check_tabular(scratch_dir: str, meta_ndjson_path: str,
         assert len({name.upper() for name in field_keys}) == len(field_keys)
         assert all(re.fullmatch(r"[A-Za-z0-9_]{1,10}", name)
                    for name in field_keys), field_keys
-        # fixed order: id, meta, filterableTags, then SHAPEFILE_KEYS; keys
-        # outside both (ключ, note, addr:housename) and absent ones are left out
+        # id, meta, filterableTags (absent ones left out), then the other
+        # keys by frequency, ties by key
         assert list(field_keys.values()) == [
-            "id", "user", "uid", "name:en", "name_en", "NAME_EN",
-            "wheelchair", "wheelchair:description", "highway",
-            "addr:housenumber", "name"], field_keys
+            "id", "user", "uid", "name:en", "name_en", "NAME_EN", "note",
+            "addr:housename", "addr:housenumber", "highway", "name",
+            "wheelchair", "wheelchair:description", "ключ"], field_keys
         assert list(field_keys) == [
-            "id", "user", "uid", "name_en", "name_en_1", "NAME_EN_2",
-            "wheelchair", "wheelcha_1", "highway", "addr_house",
-            "name"], field_keys
+            "id", "user", "uid", "name_en", "name_en_1", "NAME_EN_2", "note",
+            "addr_house", "addr_hou_1", "highway", "name", "wheelchair",
+            "wheelcha_1", "____"], field_keys
         key_fields = {key: name for name, key in field_keys.items()}
 
         shape_type, bbox, records, fields, rows = read_shapefile(
             archive, "data_polygon")
         assert shape_type == 5 and bbox == [0, 0, 21, 21], bbox
         assert [field_keys[name] for name, _ in fields] == [
-            "id", "user", "uid", "name:en", "name_en", "NAME_EN",
-            "wheelchair", "wheelchair:description", "addr:housenumber",
-            "name"], fields
+            "id", "user", "uid", "name:en", "name_en", "NAME_EN", "note",
+            "addr:housename", "addr:housenumber", "name", "wheelchair",
+            "wheelchair:description", "ключ"], fields
         assert len(records) == 2, records
         polygon_parts = records[0][1]
         assert len(polygon_parts) == 2, polygon_parts
@@ -426,6 +426,22 @@ def check_tabular(scratch_dir: str, meta_ndjson_path: str,
         shape_type, _, records, _, rows = read_shapefile(archive, "data_line")
         assert records == [(3, [[[0, 0], [1, 1], [2, 0]]])], records
         assert rows[0][key_fields["highway"]] == "path", rows
+
+    # 300 keys, key i on 300 - i features: past 255 fields the least
+    # frequent go, a filterableTag stays
+    with open(crafted_path, "w", encoding="utf-8") as f:
+        for count in range(1, 301):
+            f.write(json.dumps({"type": "Feature", "properties": dict(
+                {"@id": "node/%d" % count, "_ts": 1},
+                **{"k%03d" % i: "v" for i in range(count)}),
+                "geometry": {"type": "Point", "coordinates": [0, 0]}}) + "\n")
+    write_shapefile(crafted_path, zip_path, ["k299"])
+    with zipfile.ZipFile(zip_path) as archive:
+        expected = ["id", "k299"] + ["k%03d" % i for i in range(253)]
+        assert [name for name, _ in read_shapefile(archive, "data_point")[3]] \
+            == expected
+        assert archive.read("fields.txt").decode("utf-8").splitlines()[1:] \
+            == ["%s\t%s" % (key, key) for key in expected]
 
     # meta fixture: every feature lands in exactly one shapefile
     write_shapefile(meta_ndjson_path, zip_path)
@@ -707,7 +723,7 @@ def selftest():
         assert len(overflowed) + sum(
             column.startswith("zz") for column in columns) == 2100, overflowed
         db.close()
-        check_tabular(scratch_dir, meta_output_path, len(meta_features))
+        check_shapefile(scratch_dir, meta_output_path, len(meta_features))
 
         # and that convert() actually consults it: three closed rings, one shape
         area_source_path = os.path.join(scratch_dir, "areas.json")

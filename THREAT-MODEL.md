@@ -41,7 +41,7 @@ Overpass.
   cannot name (empty, NUL) go into a JSON column instead.
   `data.shp.zip` is written with `struct`: zip entry
   names are fixed and DBF field names are keys reduced to
-  `[A-Za-z0-9_]`.
+  `[A-Za-z0-9_]`, at most 255 of them whatever keys the data holds.
   tile-join, also a fixed argv
   list, only reads archives tippecanoe just wrote. So does tippecanoe-decode,
   whose `--stats` output (tile coordinates, sizes, per-layer counts, no

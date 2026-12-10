@@ -428,8 +428,8 @@ def main():
                                      "/jobs/%s/data.shp.zip" % JOB["id"])
         assert status == 200, status
         assert headers["Content-Type"] == "application/zip", headers
-        with zipfile.ZipFile(io.BytesIO(body)) as shapefile:
-            names = shapefile.namelist()
+        with zipfile.ZipFile(io.BytesIO(body)) as shp_zip:
+            names = shp_zip.namelist()
             layers = {name[:-4] for name in names if name.endswith(".shp")}
             assert layers and layers <= {"data_point", "data_line",
                                          "data_polygon"}, names
@@ -439,11 +439,11 @@ def main():
                                                     ".prj", ".cpg")]), names
             records = 0
             for layer in layers:
-                assert shapefile.read(layer + ".shp")[:4] == b"\x00\x00\x27\x0a"
+                assert shp_zip.read(layer + ".shp")[:4] == b"\x00\x00\x27\x0a"
                 records += int.from_bytes(
-                    shapefile.read(layer + ".dbf")[4:8], "little")
+                    shp_zip.read(layer + ".dbf")[4:8], "little")
             assert records == stats["features"], records
-            field_lines = shapefile.read("fields.txt").decode().splitlines()
+            field_lines = shp_zip.read("fields.txt").decode().splitlines()
             assert field_lines[0] == "field\tkey", field_lines[:2]
             assert "id\tid" in field_lines, field_lines[:2]
 
