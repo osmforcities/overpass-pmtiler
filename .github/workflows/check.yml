@@ -25,11 +25,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y tippecanoe
       - name: Install pinned rclone
         env:
-          RCLONE_VERSION: v1.76.1
-          RCLONE_SHA256: 4518e2fe43af85d241153f03e85e0fc16f52d89c07425fc500cfa23b8b59d108
+          PINNED_RCLONE_VERSION: v1.76.1
+          PINNED_RCLONE_SHA256: 4518e2fe43af85d241153f03e85e0fc16f52d89c07425fc500cfa23b8b59d108
         run: |
-          curl -fsSLO "https://github.com/rclone/rclone/releases/download/$RCLONE_VERSION/rclone-$RCLONE_VERSION-linux-amd64.deb"
-          echo "$RCLONE_SHA256  rclone-$RCLONE_VERSION-linux-amd64.deb" | sha256sum -c
-          sudo dpkg -i "rclone-$RCLONE_VERSION-linux-amd64.deb"
+          curl -fsSLO "https://github.com/rclone/rclone/releases/download/$PINNED_RCLONE_VERSION/rclone-$PINNED_RCLONE_VERSION-linux-amd64.deb"
+          echo "$PINNED_RCLONE_SHA256  rclone-$PINNED_RCLONE_VERSION-linux-amd64.deb" | sha256sum -c
+          sudo dpkg -i "rclone-$PINNED_RCLONE_VERSION-linux-amd64.deb"
           rclone version
       - run: python3 check.py --offline
