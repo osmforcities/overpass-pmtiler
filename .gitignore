@@ -6,3 +6,4 @@ spool/
 .selftest/
 fixtures/*
 !fixtures/*.overpassql
+.check-store/

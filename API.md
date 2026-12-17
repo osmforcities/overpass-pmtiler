@@ -18,7 +18,7 @@ GET    /jobs      -> [ { id, state, startedAt, progress?, errorKind? } ]
                                                                newest first
 GET    /jobs/:id  -> { id, state, startedAt,
                        progress?, error?, errorKind?, stats?,
-                       formatErrors? }
+                       formatErrors?, storeKeys? }
 GET    /jobs/:id/output.pmtiles     the archive (Range supported)
 GET    /jobs/:id/stats.json         dataset stats (schema below)
 GET    /jobs/:id/data.ndjson        the nd-geojson the archive was baked from
@@ -148,6 +148,10 @@ States: `queued → fetching → converting → baking → done`, or `failed`.
   otherwise. One or more passes follow per zoom that has to be thinned:
   `baking` progress restarts from 0 for each, then holds while the
   archive is assembled.
+- With a store set (see Store), a job uploads its outputs at the end of
+  `baking`, after the archive is built, and only then turns `done`. An
+  upload failure, including a missing `rclone`, fails the job with
+  `error` starting `rclone: ` and no `storeKeys`.
 - `DELETE` aborts a running job (the stage unwinds at its next progress
   write; a mid-bake abort kills tippecanoe) and immediately re-POSTing the
   same id is safe.
@@ -156,6 +160,40 @@ States: `queued → fetching → converting → baking → done`, or `failed`.
 - A sweep deletes jobs not written to for `PMTILER_MAX_AGE_DAYS` (default
   7) whether or not they were acked — pull outputs promptly. It runs at
   startup and after each job, not on a timer.
+
+## Store
+
+Optional. When `PMTILER_STORE` is set, every done job's outputs are
+uploaded there with [rclone](https://rclone.org), which must be on PATH.
+Without it, outputs and responses are unchanged.
+
+- `PMTILER_STORE` — an rclone remote path (`remote:bucket`) or a local
+  directory. A remote is configured the rclone way, for example with
+  `RCLONE_CONFIG_<NAME>_*` environment variables, which the service
+  passes through to rclone.
+- `PMTILER_STORE_PREFIX` — optional key prefix, leading and trailing `/`
+  ignored.
+
+Each output present when the job finishes (`output.pmtiles`,
+`stats.json`, `data.ndjson` and the requested `formats` outputs) is
+uploaded to the store key `<prefix>/<job id>/<output name>`
+(`<job id>/<output name>` without a prefix). A done job lists them in
+`GET /jobs/:id`:
+
+```
+"storeKeys": {
+  "data.ndjson": "bakes/delft/data.ndjson",
+  "output.pmtiles": "bakes/delft/output.pmtiles",
+  "stats.json": "bakes/delft/stats.json"
+}
+```
+
+`storeKeys` appears only on a done job of a service with a store set.
+The outputs stay in the spool and on their routes as well. Objects are
+uploaded with `Content-Disposition: attachment`, so a browser saves them
+rather than opening them. Only HTTP object stores (S3 and compatible)
+keep that header; a local directory store has nowhere to keep it. An
+upload that fails part way leaves the objects it already wrote.
 
 ## Archive contract
 
