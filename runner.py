@@ -11,6 +11,7 @@ from bake import stage_bake
 from config import FORMATS, RUNNING, log
 from convert import convert, write_geojson
 from errors import Aborted, StageError
+from geoparquet import write_geoparquet
 from gpkg import write_gpkg
 from overpass import classify_error, stage_fetch
 from spool import (job_directory, list_jobs, progress_writer, read_job,
@@ -80,6 +81,7 @@ def write_formats(job: dict, job_dir: str) -> None:
         "gpkg": lambda path: write_gpkg(ndjson_path, path),
         "shapefile": lambda path: write_shapefile(
             ndjson_path, path, job.get("filterableTags") or []),
+        "geoparquet": lambda path: write_geoparquet(ndjson_path, path),
     }
     job.pop("formatErrors", None)
     for name in job.get("formats") or []:

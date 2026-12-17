@@ -3,6 +3,7 @@ transport failures against loopback sockets only and bake runs against
 tippecanoe and tile-join shims -- no external network, never the real tools. Run via
 `python3 pmtiler.py --selftest`. Plain asserts, one fixture, no framework."""
 import csv
+import gzip
 import io
 import json
 import math
@@ -18,14 +19,17 @@ import time
 import zipfile
 
 import config
+import geoparquet
 import overpass
 import runner
 from bake import PROGRESS_RE, validate_pmtiles
 from config import DAY, now_iso
 from convert import (OVERLAP_CELL_SIZES_M, brace_delta, cell_overlap, convert,
-                     is_area, local_density_per_km2, write_geojson)
+                     flat_properties, is_area, local_density_per_km2,
+                     write_geojson)
 from errors import Aborted, StageError
-from gpkg import write_gpkg
+from geoparquet import write_geoparquet
+from gpkg import envelope, positions, write_gpkg
 from overpass import (apply_settings, classify_error, head_error,
                       html_error, tail_runtime_error)
 from runner import Q, recover, run_job
@@ -251,8 +255,11 @@ REMARK_TAG_BODY = '''{
 def decode_gpkg_geometry(blob: bytes) -> list:
     """GeoPackage binary with an xy envelope -> GeoJSON-style coordinates."""
     assert blob[:4] == b"GP\x00\x03", blob[:8]
-    offset = 40
+    return decode_wkb(blob, 40)
 
+
+def decode_wkb(blob: bytes, offset: int = 0) -> list:
+    """Little-endian 2D WKB -> GeoJSON-style coordinates."""
     def read(fmt):
         nonlocal offset
         values = struct.unpack_from("<" + fmt, blob, offset)
@@ -277,6 +284,204 @@ def decode_gpkg_geometry(blob: bytes) -> list:
     decoded = geometry()
     assert offset == len(blob), (offset, len(blob))
     return decoded
+
+
+def read_thrift(data: bytes, offset: int = 0) -> tuple:
+    """Thrift compact struct -> ({field id: value}, end offset); lists of
+    structs as lists of dicts, binaries as bytes."""
+    def varint():
+        nonlocal offset
+        value = shift = 0
+        while True:
+            byte = data[offset]
+            offset += 1
+            value |= (byte & 0x7F) << shift
+            shift += 7
+            if not byte & 0x80:
+                return value
+
+    def value(kind):
+        nonlocal offset
+        if kind in (1, 2):
+            return kind == 1
+        if kind in (5, 6):
+            raw = varint()
+            return (raw >> 1) ^ -(raw & 1)
+        if kind == 8:
+            size = varint()
+            offset += size
+            return data[offset - size:offset]
+        if kind == 12:
+            fields, offset = read_thrift(data, offset)
+            return fields
+        assert kind == 9, kind
+        head = data[offset]
+        offset += 1
+        size = head >> 4 if head >> 4 != 15 else varint()
+        return [value(head & 0x0F) for _ in range(size)]
+
+    fields, field_id = {}, 0
+    while data[offset]:
+        head = data[offset]
+        offset += 1
+        assert head >> 4, "long-form field header"
+        field_id += head >> 4
+        fields[field_id] = value(head & 0x0F)
+    return fields, offset + 1
+
+
+def read_parquet(path: str) -> tuple:
+    """A file geoparquet.py wrote, parsed back by the Parquet spec: (file
+    metadata, [(leaf path, physical type, optional)], {leaf path: [values]
+    across row groups})."""
+    with open(path, "rb") as f:
+        data = f.read()
+    assert data[:4] == data[-4:] == b"PAR1"
+    footer_size = struct.unpack("<I", data[-8:-4])[0]
+    metadata, end = read_thrift(data, len(data) - 8 - footer_size)
+    assert end == len(data) - 8, (end, len(data))
+    leaves, stack, path = [], [], []
+    for element in metadata[2][1:]:
+        while stack and stack[-1] == 0:
+            stack.pop()
+            path.pop()
+        if stack:
+            stack[-1] -= 1
+        name = element[4].decode()
+        if 5 in element:
+            stack.append(element[5])
+            path.append(name)
+        else:
+            leaves.append((tuple(path + [name]), element[1], element[3] == 1))
+    columns = {leaf[0]: [] for leaf in leaves}
+    for group in metadata[4]:
+        assert [chunk[3][3] for chunk in group[1]] == [
+            [part.encode() for part in leaf[0]] for leaf in leaves]
+        for (leaf_path, physical, optional), chunk in zip(leaves, group[1]):
+            meta = chunk[3]
+            header, start = read_thrift(data, meta[9])
+            page = data[start:start + header[3]]
+            raw = (gzip.decompress(page) if meta[4] == 2
+                   else geoparquet.zstd.decompress(page))
+            assert len(raw) == header[2] and header[5][1] == group[3]
+            present, offset = [True] * group[3], 0
+            if optional:
+                size = struct.unpack_from("<I", raw)[0]
+                levels, offset = [], 4
+                while offset < 4 + size:
+                    run = raw[offset] >> 1
+                    levels += [bool(raw[offset + 1])] * run
+                    offset += 2
+                present = levels
+            values = []
+            for is_present in present:
+                if not is_present:
+                    values.append(None)
+                elif physical == 2:
+                    values.append(struct.unpack_from("<q", raw, offset)[0])
+                    offset += 8
+                elif physical == 5:
+                    values.append(struct.unpack_from("<d", raw, offset)[0])
+                    offset += 8
+                else:
+                    size = struct.unpack_from("<I", raw, offset)[0]
+                    values.append(raw[offset + 4:offset + 4 + size])
+                    offset += 4 + size
+            assert offset == len(raw), (leaf_path, offset, len(raw))
+            if physical == 5:
+                assert meta[12] == {5: struct.pack("<d", max(values)),
+                                    6: struct.pack("<d", min(values))}
+            columns[leaf_path] += values
+    return metadata, leaves, columns
+
+
+def check_geoparquet(scratch_dir: str, meta_ndjson_path: str,
+                     awkward_path: str) -> None:
+    parquet_path = os.path.join(scratch_dir, "data.parquet")
+    with open(meta_ndjson_path, encoding="utf-8") as f:
+        features = [json.loads(line) for line in f if line.strip()]
+    real_row_group_size = geoparquet.ROW_GROUP_SIZE
+    geoparquet.ROW_GROUP_SIZE = 2
+    try:
+        write_geoparquet(meta_ndjson_path, parquet_path)
+    finally:
+        geoparquet.ROW_GROUP_SIZE = real_row_group_size
+    metadata, leaves, columns = read_parquet(parquet_path)
+    assert metadata[3] == len(features)
+    assert [group[3] for group in metadata[4]] == [2] * (len(features) // 2) \
+        + [1] * (len(features) % 2), metadata[4]
+    names = [leaf[0] for leaf in leaves]
+    assert names[:6] == [("id",), ("user",), ("timestamp",), ("version",),
+                         ("changeset",), ("geometry",)], names
+    assert names[6:10] == [("bbox", axis)
+                           for axis in ("xmin", "ymin", "xmax", "ymax")]
+    assert ("other_tags",) not in names, names
+    types = {leaf[0]: (leaf[1], leaf[2]) for leaf in leaves}
+    assert types[("version",)] == (2, True), types
+    assert types[("changeset",)] == (2, True), types
+    assert types[("timestamp",)] == (6, True), types
+    assert types[("geometry",)] == (6, False), types
+    assert types[("bbox", "xmin")] == (5, False), types
+    (geo_key, geo_value), = [(kv[1], kv[2]) for kv in metadata[5]]
+    geo = json.loads(geo_value)
+    assert geo_key == b"geo" and geo["version"] == "1.1.0", geo
+    assert geo["primary_column"] == "geometry", geo
+    column = geo["columns"]["geometry"]
+    assert column["encoding"] == "WKB" and "crs" not in column, column
+    assert column["covering"] == {"bbox": {
+        axis: ["bbox", axis] for axis in ("xmin", "ymin", "xmax", "ymax")}}
+    assert column["geometry_types"] == sorted(
+        {f["geometry"]["type"] for f in features}), column
+    assert len(metadata[7]) == len(leaves), metadata[7]
+    by_id = {f["properties"]["@id"]: f for f in features}
+    ids = [value.decode() for value in columns[("id",)]]
+    assert sorted(ids) == sorted(by_id), ids
+    bbox = column["bbox"]
+    centres = []
+    for index, feature_id in enumerate(ids):
+        feature = by_id[feature_id]
+        row = {path[0]: (value.decode() if isinstance(value, bytes) else value)
+               for path, values in columns.items()
+               for value in [values[index]]
+               if value is not None and path[0] not in ("geometry", "bbox")}
+        assert row == flat_properties(feature["properties"]), (row, feature)
+        assert decode_wkb(columns[("geometry",)][index]) == \
+            feature["geometry"]["coordinates"], feature_id
+        min_x, max_x, min_y, max_y = envelope(positions(feature["geometry"]))
+        assert [columns[("bbox", axis)][index]
+                for axis in ("xmin", "ymin", "xmax", "ymax")] == [
+            min_x, min_y, max_x, max_y], feature_id
+        assert bbox[0] <= min_x and bbox[1] <= min_y, (bbox, feature_id)
+        assert max_x <= bbox[2] and max_y <= bbox[3], (bbox, feature_id)
+        centres.append(((min_x + max_x) / 2, (min_y + max_y) / 2))
+    sort_keys = [geoparquet.hilbert_key(x, y, bbox) for x, y in centres]
+    assert sort_keys == sorted(sort_keys), sort_keys
+    # a curve: every cell once, consecutive cells adjacent
+    curve = sorted((geoparquet.hilbert(x, y, 3), x, y)
+                   for x in range(8) for y in range(8))
+    assert [d for d, _, _ in curve] == list(range(64)), curve
+    assert all(abs(x0 - x1) + abs(y0 - y1) == 1 for (_, x0, y0), (_, x1, y1)
+               in zip(curve, curve[1:])), curve
+
+    # awkward keys: the gpkg rule, other_tags last, 2000 columns at most
+    write_geoparquet(awkward_path, parquet_path)
+    metadata, leaves, columns = read_parquet(parquet_path)
+    top_level = metadata[2][0][5]
+    assert top_level == 2000, top_level
+    names = [leaf[0] for leaf in leaves]
+    assert names[:3] == [("id",), ("version",), ("geometry",)], names[:4]
+    assert names[-1] == ("other_tags",), names[-3:]
+    node_2 = columns[("id",)].index(b"node/2")
+    row = {path: values[node_2] for path, values in columns.items()}
+    assert row[("version",)] == 4, row
+    assert row[('q"uote',)] == b"x" and row[("Name",)] == b"upper", row
+    assert json.loads(row[("other_tags",)]) == {
+        "": "empty", "nul\x00key": "n", "name": "lower"}, row[("other_tags",)]
+    overflowed = json.loads(columns[("other_tags",)][1 - node_2])
+    assert len(overflowed) + sum(
+        path[0].startswith("zz") for path in names) == 2100, len(overflowed)
+
+
 def read_shapefile(archive: zipfile.ZipFile, layer: str) -> tuple:
     """Parse a shapefile set back by the spec: (shape type, bbox, records as
     (shape type, parts as point lists), DBF field (name, width) list, DBF
@@ -725,6 +930,7 @@ def selftest():
             column.startswith("zz") for column in columns) == 2100, overflowed
         db.close()
         check_shapefile(scratch_dir, meta_output_path, len(meta_features))
+        check_geoparquet(scratch_dir, meta_output_path, awkward_path)
 
         # and that convert() actually consults it: three closed rings, one shape
         area_source_path = os.path.join(scratch_dir, "areas.json")
@@ -1063,7 +1269,7 @@ def selftest():
                     try:
                         create_job({"id": jid, "query": "way;out;",
                                     "formats": ["geojson", "gpkg",
-                                                "shapefile"],
+                                                "shapefile", "geoparquet"],
                                     "state": "queued",
                                     "startedAt": now_iso()})
                         run_job(jid)
@@ -1079,7 +1285,7 @@ def selftest():
                     assert job["formatErrors"] == {
                         "gpkg": "%s: %s" % (type(error).__name__, error)}, job
                     assert {"output.pmtiles", "data.geojson",
-                            "data.shp.zip"} <= names, names
+                            "data.shp.zip", "data.parquet"} <= names, names
                     assert not {"data.gpkg", "data.gpkg.tmp"} & names, names
 
                 # a full bake reaching z14 gets z9-z13 rebaked with only the

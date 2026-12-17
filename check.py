@@ -192,7 +192,7 @@ JOB = {
     "filterableTags": ["building", "amenity"],
     "keepMeta": True,
     "ageBandsDays": [7, 30, 90],
-    "formats": ["geojson", "gpkg", "shapefile"],
+    "formats": ["geojson", "gpkg", "shapefile", "geoparquet"],
 }
 EXPECTED_FEATURES = 39627
 STATES = {"queued", "fetching", "converting", "baking", "done", "failed"}
@@ -446,6 +446,17 @@ def main():
             field_lines = shp_zip.read("fields.txt").decode().splitlines()
             assert field_lines[0] == "field\tkey", field_lines[:2]
             assert "id\tid" in field_lines, field_lines[:2]
+
+        # geoparquet: Parquet magic both ends, GeoParquet 1.1 geo metadata
+        status, headers, body = call(base, "GET",
+                                     "/jobs/%s/data.parquet" % JOB["id"])
+        assert status == 200, status
+        assert headers["Content-Type"] == "application/vnd.apache.parquet"
+        assert body[:4] == body[-4:] == b"PAR1", body[:8]
+        footer_size = int.from_bytes(body[-8:-4], "little")
+        footer = body[-8 - footer_size:-8]
+        assert b'"version": "1.1.0"' in footer, footer[-300:]
+        assert b'"primary_column": "geometry"' in footer, footer[-300:]
 
         arc = "/jobs/%s/output.pmtiles" % JOB["id"]
         status, headers, archive = call(base, "GET", arc)
