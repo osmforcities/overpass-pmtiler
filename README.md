@@ -13,7 +13,7 @@ Full API reference: [API.md](API.md).
 
 ## Requirements
 
-You need Python 3, [tippecanoe](https://github.com/felt/tippecanoe) (with its `tile-join` and `tippecanoe-decode`) on your PATH, and access to an Overpass API instance. There are no Python dependencies to install.
+You need Python 3, [tippecanoe](https://github.com/felt/tippecanoe) (with its `tile-join` and `tippecanoe-decode`) on your PATH, and access to an Overpass API instance. Uploading outputs to a store also needs [rclone](https://rclone.org) on your PATH. There are no Python dependencies to install.
 
 ## Running
 
@@ -38,7 +38,9 @@ Environment variables, all optional. Read in `config.py`.
 | `PMTILER_PORT` | `8099` | Listen port |
 | `PMTILER_SPOOL` | `spool` | Spool directory, relative to the working directory. A large job can leave about 3 GB |
 | `PMTILER_MAX_AGE_DAYS` | `7` | Jobs not written to for this long are swept from the spool |
-| `PMTILER_NICE` | `10` | `nice` level for tippecanoe and tile-join |
+| `PMTILER_NICE` | `10` | `nice` level for tippecanoe, tile-join and rclone |
+| `PMTILER_STORE` | unset | rclone remote path (`remote:bucket`) or local directory each done job's outputs are uploaded to. Needs `rclone` on PATH. See [API.md](API.md#store) |
+| `PMTILER_STORE_PREFIX` | unset | Key prefix inside the store |
 
 Example, Overpass behind a local tunnel:
 

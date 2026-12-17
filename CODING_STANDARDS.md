@@ -5,7 +5,7 @@ How code in this repo should be written. Reviewers (human and agent) check chang
 ## Dependencies
 
 - Python 3 standard library only. No `pip install`, no `requirements.txt`.
-- `tippecanoe` on PATH, with the `tile-join` and `tippecanoe-decode` it ships, is the only external tool. All are invoked with a fixed argv list, never `shell=True`.
+- `tippecanoe` on PATH, with the `tile-join` and `tippecanoe-decode` it ships, and `rclone` on PATH when a store is set, are the only external tools. All are invoked with a fixed argv list, never `shell=True`. CI pins the rclone release in `.github/workflows/check.yml`.
 - `check.py` may also call `pgrep` (procps) to assert no tippecanoe outlives an aborted job: the stdlib cannot list processes portably.
 
 ## Layout
