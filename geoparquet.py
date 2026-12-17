@@ -17,8 +17,9 @@ column chunk; zstd on Python 3.14+, else gzip.
 
 Two passes over the nd-geojson: a sequential scan for key stats, bbox and
 each feature's byte offset and centre, then reads in Hilbert order by seek.
-Memory: the sort index, about 100 MB of RSS per 1M features (one Python
-int per feature while sorting), plus one row group of features. Columns
+Memory: about 60 MB of RSS per 1M features, in flat arrays (byte offset,
+centre, 32-bit sort key and index per feature), plus one row group of
+features. Columns
 are capped at 2000 for readers, which hold a row group's columns at once.
 """
 import gzip
@@ -86,8 +87,8 @@ def write_geoparquet(ndjson_path: str, output_path: str) -> None:
         leaves.append((("other_tags",), BYTE_ARRAY, True))
     column_keys = {key for key, _ in columns}
 
-    order = sorted(hilbert_key(x, y, dataset_bbox) << 32 | index
-                   for index, (x, y) in enumerate(zip(centre_x, centre_y)))
+    order = radix_order(array("I", (
+        hilbert_key(x, y, dataset_bbox) for x, y in zip(centre_x, centre_y))))
     del centre_x, centre_y
 
     temp_path = output_path + ".tmp"
@@ -95,8 +96,8 @@ def write_geoparquet(ndjson_path: str, output_path: str) -> None:
     with open(ndjson_path, "rb") as source, open(temp_path, "wb") as out:
         out.write(b"PAR1")
         batch = []
-        for key in order:
-            source.seek(offsets[key & 0xFFFFFFFF])
+        for index in order:
+            source.seek(offsets[index])
             feature = json.loads(source.readline())
             properties = flat_properties(feature["properties"])
             min_x, max_x, min_y, max_y = envelope(
@@ -118,6 +119,25 @@ def write_geoparquet(ndjson_path: str, output_path: str) -> None:
                 dataset_bbox, sorted(types)))
         out.write(footer + struct.pack("<I", len(footer)) + b"PAR1")
     os.replace(temp_path, output_path)
+
+
+def radix_order(keys: array) -> array:
+    """Indices of 32-bit keys in ascending, stable order: two 16-bit LSD
+    counting passes over arrays, 12 bytes per feature."""
+    order = array("I", range(len(keys)))
+    for shift in (0, 16):
+        starts = [0] * 0x10001
+        for key in keys:
+            starts[(key >> shift & 0xFFFF) + 1] += 1
+        for digit in range(0x10000):
+            starts[digit + 1] += starts[digit]
+        placed = array("I", bytes(4 * len(keys)))
+        for index in order:
+            digit = keys[index] >> shift & 0xFFFF
+            placed[starts[digit]] = index
+            starts[digit] += 1
+        order = placed
+    return order
 
 
 def hilbert_key(x: float, y: float, bbox: list) -> int:
