@@ -1,7 +1,8 @@
 """Self-check for the converter and the spool machinery, plus fetch
-transport failures against loopback sockets only and bake runs against
-tippecanoe and tile-join shims -- no external network, never the real tools. Run via
-`python3 pmtiler.py --selftest`. Plain asserts, one fixture, no framework."""
+transport failures against loopback sockets only and bake and upload runs
+against tippecanoe, tile-join and rclone shims -- no external network,
+never the real tools. Run via `python3 pmtiler.py --selftest`. Plain
+asserts, one fixture, no framework."""
 import csv
 import gzip
 import io
@@ -22,6 +23,7 @@ import config
 import geoparquet
 import overpass
 import runner
+import store
 from bake import PROGRESS_RE, validate_pmtiles
 from config import DAY, now_iso
 from convert import (OVERLAP_CELL_SIZES_M, brace_delta, cell_overlap, convert,
@@ -1321,6 +1323,7 @@ def selftest():
                     run_job(jid)
                     done = read_job(jid)
                     assert done["state"] == "done", done
+                    assert "storeKeys" not in done, done  # no store set
                     with open(calls_path) as f:
                         calls = f.read().splitlines()
                     assert calls[0].startswith("tippecanoe -f -zg "), calls
@@ -1494,6 +1497,65 @@ def selftest():
                     raise AssertionError("tile-join orphaned")
                 except ProcessLookupError:
                     pass
+
+                # with a store set, every output is uploaded under
+                # <prefix>/<job id>/ before done; an rclone failure fails the
+                # job with its stderr and lists no keys
+                write_header(13)
+                with open(tile_join_path, "w") as f:
+                    f.write(copy_header_shim)
+                rclone_path = os.path.join(shim_dir, "rclone")
+                rclone_calls_path = os.path.join(scratch_dir, "rclone-calls")
+                old_store = config.STORE, config.STORE_PREFIX
+                config.STORE, config.STORE_PREFIX = "remote:bucket", "bakes"
+                try:
+                    for jid, rclone in (
+                            ("stored", 'echo "$*" > %s\n' % rclone_calls_path),
+                            ("store-fails", 'echo "store said no" >&2\n'
+                                            'exit 1\n')):
+                        with open(rclone_path, "w") as f:
+                            f.write("#!/bin/sh\n" + rclone)
+                        os.chmod(rclone_path, 0o755)
+                        create_job({"id": jid, "query": "way;out;",
+                                    "formats": ["geojson"],
+                                    "state": "queued",
+                                    "startedAt": now_iso()})
+                        run_job(jid)
+                    stored = read_job("stored")
+                    assert stored["state"] == "done", stored
+                    names = ["data.geojson", "data.ndjson", "output.pmtiles",
+                             "stats.json"]
+                    assert stored["storeKeys"] == {
+                        name: "bakes/stored/" + name for name in names}, stored
+                    with open(rclone_calls_path) as f:
+                        assert f.read().split() == [
+                            "copy", "--header-upload", "Content-Disposition:",
+                            "attachment",
+                            *[part for name in names
+                              for part in ("--include", "/" + name)],
+                            job_directory("stored"),
+                            "remote:bucket/bakes/stored"]
+                    failed = read_job("store-fails")
+                    assert failed["state"] == "failed", failed
+                    assert failed["error"] == "rclone: store said no", failed
+                    assert "storeKeys" not in failed, failed
+
+                    # rclone missing from PATH fails the upload, not the
+                    # process: nice reports it
+                    os.remove(rclone_path)
+                    nice_dir = os.path.join(scratch_dir, "nice-only")
+                    os.makedirs(nice_dir)
+                    os.symlink(shutil.which("nice"),
+                               os.path.join(nice_dir, "nice"))
+                    os.environ["PATH"] = nice_dir
+                    try:
+                        store.upload(stored, job_directory("stored"))
+                        raise AssertionError("missing rclone must fail")
+                    except StageError as e:
+                        assert str(e).startswith("rclone: "), e
+                        assert "No such file" in str(e), e
+                finally:
+                    config.STORE, config.STORE_PREFIX = old_store
             finally:
                 os.environ["PATH"] = old_path
                 data_server.shutdown()

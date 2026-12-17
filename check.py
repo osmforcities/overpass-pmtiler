@@ -14,7 +14,7 @@ Defaults to an Overpass tunnelled to https://localhost:8080 with a self-signed
 cert (hence PMTILER_INSECURE=1); set PMTILER_OVERPASS to point elsewhere.
 --offline replaces the tunnel with an in-process stub Overpass serving the
 selftest fixture, so the whole HTTP contract runs without network or an
-Overpass (tippecanoe and pgrep still required); only the live-data
+Overpass (tippecanoe, rclone and pgrep still required); only the live-data
 assertions are dropped, replaced with fixture literals. CI
 (.github/workflows/check.yml) runs the selftest and the offline mode on
 every push; live stays a manual pre-deploy check.
@@ -63,6 +63,7 @@ import zipfile
 LIVE = "--offline" not in sys.argv
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPOOL = os.path.join(HERE, ".check-spool")
+STORE = os.path.join(HERE, ".check-store")
 OVERPASS = os.environ.get("PMTILER_OVERPASS", "https://localhost:8080/api/interpreter")
 INSECURE = os.environ.get("PMTILER_INSECURE", "1")
 DEADLINE = float(os.environ.get("CHECK_TIMEOUT", "900"))
@@ -260,6 +261,7 @@ def main():
     if not LIVE:
         overpass, stub = start_stub()
     shutil.rmtree(SPOOL, ignore_errors=True)
+    shutil.rmtree(STORE, ignore_errors=True)
     os.makedirs(SPOOL)
     port = free_port()
     base = "http://127.0.0.1:%d" % port
@@ -309,6 +311,7 @@ def main():
         assert all(0 <= p["pct"] <= 100 for p in job["_progress"] if "pct" in p), \
             job["_progress"]
         assert "progress" not in job, "progress must be cleared on a terminal state"
+        assert "storeKeys" not in job, "no store is set for this service"
         print("progress samples:", len(job["_progress"]),
               "stages:", sorted({p["stage"] for p in job["_progress"]}))
 
@@ -787,6 +790,76 @@ def main():
         assert "formatErrors" not in get_json(base, "/jobs/" + JOB["id"])[1]
         print("failed format: job done, formatErrors and 404 served")
 
+        # --- store: a local directory, an S3 store (rclone serve s3 over a
+        # local directory, anonymous, loopback) and a store rclone cannot
+        # write to, each with its own service run
+        if not LIVE:
+            s3_port = free_port()
+            os.makedirs(os.path.join(STORE, "s3", "bucket"))
+            s3 = subprocess.Popen(
+                ["rclone", "serve", "s3", "--addr", "127.0.0.1:%d" % s3_port,
+                 os.path.join(STORE, "s3")],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                def s3_listening():
+                    try:
+                        socket.create_connection(("127.0.0.1", s3_port)).close()
+                        return True
+                    except OSError:
+                        return False
+
+                wait_until(s3_listening, "rclone serve s3", timeout=30)
+                blocker = os.path.join(STORE, "not-a-directory")
+                open(blocker, "w").close()
+                names = ["data.geojson", "data.ndjson", "output.pmtiles",
+                         "stats.json"]
+                for jid, store, extra in (
+                        ("check-store-local", os.path.join(STORE, "local"), {}),
+                        ("check-store-s3", "checks3:bucket", {
+                            "RCLONE_CONFIG_CHECKS3_TYPE": "s3",
+                            "RCLONE_CONFIG_CHECKS3_PROVIDER": "Rclone",
+                            "RCLONE_CONFIG_CHECKS3_ENDPOINT":
+                                "http://127.0.0.1:%d" % s3_port}),
+                        ("check-store-fails", os.path.join(blocker, "store"),
+                         {})):
+                    proc.terminate()
+                    proc.wait(timeout=10)
+                    service_env.update(extra, PMTILER_STORE=store,
+                                       PMTILER_STORE_PREFIX="bakes")
+                    proc = spawn_service()
+                    assert call(base, "POST", "/jobs",
+                                {"id": jid, "query": JOB["query"],
+                                 "formats": ["geojson"], "timeout": 30})[0] \
+                        == 202
+                    job, _ = poll(base, jid)
+                    if jid == "check-store-fails":
+                        assert job["state"] == "failed", job
+                        assert job["error"].startswith("rclone: "), job
+                        assert "storeKeys" not in job, job
+                        continue
+                    assert job["state"] == "done", job
+                    assert job["storeKeys"] == {
+                        name: "bakes/%s/%s" % (jid, name) for name in names}, job
+                    for name, key in job["storeKeys"].items():
+                        served = call(base, "GET",
+                                      "/jobs/%s/%s" % (jid, name))[2]
+                        if jid == "check-store-s3":
+                            status, headers, stored = call(
+                                "http://127.0.0.1:%d" % s3_port, "GET",
+                                "/bucket/" + key)
+                            assert status == 200, (key, status)
+                            assert headers["Content-Disposition"] \
+                                == "attachment", (key, headers)
+                        else:
+                            with open(os.path.join(store, key), "rb") as f:
+                                stored = f.read()
+                        assert stored == served, key
+                print("store: local and s3 hold every output, s3 serves them"
+                      " as attachments, an unwritable store fails the job")
+            finally:
+                s3.terminate()
+                s3.wait(timeout=10)
+
         # --- delete = ack + cleanup
         status, _, body = call(base, "DELETE", "/jobs/" + JOB["id"])
         assert status == 200 and json.loads(body) == {
@@ -802,6 +875,7 @@ def main():
             stub.shutdown()
             stub.server_close()
         shutil.rmtree(SPOOL, ignore_errors=True)
+        shutil.rmtree(STORE, ignore_errors=True)
 
 
 if __name__ == "__main__":

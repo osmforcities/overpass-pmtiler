@@ -5,7 +5,7 @@ OpenStreetMap, and this service ingests whatever they wrote. What can an
 attacker reach by putting hostile content into tags, names, or geometry —
 and what stops them?
 
-Reviewed 2026-12-17 against the `formats` job option (`data.geojson`, `data.gpkg`, `data.shp.zip` and `data.parquet` written from `data.ndjson`).
+Reviewed 2026-12-17 against the `formats` job option (`data.geojson`, `data.gpkg`, `data.shp.zip` and `data.parquet` written from `data.ndjson`) and the store upload (`PMTILER_STORE`: rclone copies each done job's outputs to object storage, where they are served to the public).
 
 ## Trust boundaries
 
@@ -76,6 +76,22 @@ Overpass.
   script in the operator's browser on the service origin (enough to call
   `DELETE /jobs/*` or exfiltrate stats). Error text and map-error messages
   are now inserted as text nodes. Stats rendering was already numbers-only.
+
+### Store upload
+
+- **Keys** are the store prefix, the charset-validated job id and output
+  names from the `OUTPUTS` allowlist; no data-derived string reaches a
+  key or rclone's argv, which is a fixed list (never `shell=True`).
+- **Served files** — outputs in the store are a second consumer: anyone
+  with the link fetches them straight from the store, not through the
+  service. `data.geojson` and `stats.json` carry raw tag values, so a
+  store origin rendering them inline would be the same risk as the
+  viewer's error text. Objects are uploaded with
+  `Content-Disposition: attachment`, so browsers download them instead
+  of rendering them. A store that drops the header (a local directory)
+  must not be served to browsers as is.
+- **Credentials** live in the operator's rclone configuration, never in
+  a job or a response.
 
 ### Accepted with bounds (known ceilings, not bugs)
 

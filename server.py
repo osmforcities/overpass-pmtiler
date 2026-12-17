@@ -197,6 +197,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 view["stats"] = job["stats"]
             if job.get("formatErrors"):
                 view["formatErrors"] = job["formatErrors"]
+            if job.get("storeKeys"):
+                view["storeKeys"] = job["storeKeys"]
             return self.send_json(200, view)
         if output_name not in OUTPUTS:
             return self.send_error_json(404, "not found")
