@@ -121,8 +121,10 @@ States: `queued → fetching → converting → baking → done`, or `failed`.
   `{stage, pct}` while baking. Poll it; nothing is pushed.
 - Outputs appear as their stage finishes: `stats.json`, `data.ndjson` and
   the requested `formats` outputs after converting, `output.pmtiles` after
-  baking. Only `done` guarantees all of them; an output not yet written
-  answers `404` "not ready".
+  baking. `done` guarantees `output.pmtiles`, `stats.json` and
+  `data.ndjson`; a requested format may be missing instead (see
+  `formatErrors` below). An output not yet written answers `404` "not
+  ready"; a failed format answers `404` "failed".
 - A requested format that fails to write does not fail the job: its
   output is left out, the job goes on to bake and can still end `done`.
   `formatErrors` maps each failed format name to its error text
