@@ -2,6 +2,8 @@
 transport failures against loopback sockets only and bake runs against
 tippecanoe and tile-join shims -- no external network, never the real tools. Run via
 `python3 pmtiler.py --selftest`. Plain asserts, one fixture, no framework."""
+import csv
+import io
 import json
 import math
 import os
@@ -13,6 +15,7 @@ import sqlite3
 import struct
 import threading
 import time
+import zipfile
 
 import config
 import overpass
@@ -27,6 +30,7 @@ from overpass import (apply_settings, classify_error, head_error,
 from runner import Q, recover, run_job
 from spool import (create_job, job_directory, list_jobs, progress_writer,
                    read_job, sweep, write_job)
+from shapefile import write_shapefile
 
 
 FIXTURE = '''{
@@ -272,6 +276,180 @@ def decode_gpkg_geometry(blob: bytes) -> list:
     decoded = geometry()
     assert offset == len(blob), (offset, len(blob))
     return decoded
+def read_shapefile(archive: zipfile.ZipFile, layer: str) -> tuple:
+    """Parse a shapefile set back by the spec: (shape type, bbox, records as
+    (shape type, parts as point lists), DBF field (name, width) list, DBF
+    rows as dicts)."""
+    shp = archive.read(layer + ".shp")
+    shx = archive.read(layer + ".shx")
+    dbf = archive.read(layer + ".dbf")
+    for data in (shp, shx):
+        code, *_, words = struct.unpack(">7i", data[:28])
+        assert code == 9994 and words * 2 == len(data), (layer, words)
+    version, shape_type, *bbox = struct.unpack("<2i4d", shp[28:68])
+    assert version == 1000 and shx[28:100] == shp[28:100], layer
+    records = []
+    for index in range((len(shx) - 100) // 8):
+        offset, words = struct.unpack(">2i", shx[100 + 8 * index:108 + 8 * index])
+        number, length = struct.unpack(">2i", shp[offset * 2:offset * 2 + 8])
+        assert number == index + 1 and length == words, (layer, index)
+        content = shp[offset * 2 + 8:offset * 2 + 8 + words * 2]
+        kind = struct.unpack("<i", content[:4])[0]
+        if kind == 1:
+            records.append((kind, [[list(struct.unpack("<2d", content[4:20]))]]))
+            continue
+        part_count, point_count = struct.unpack("<2i", content[36:44])
+        starts = struct.unpack("<%di" % part_count,
+                               content[44:44 + 4 * part_count])
+        values = struct.unpack("<%dd" % (2 * point_count),
+                               content[44 + 4 * part_count:])
+        points = [list(values[i:i + 2]) for i in range(0, len(values), 2)]
+        records.append((kind, [points[start:end] for start, end in
+                               zip(starts, starts[1:] + (point_count,))]))
+    count, header_length, record_length = struct.unpack("<I2H", dbf[4:12])
+    assert count == len(records), (layer, count, len(records))
+    assert header_length + count * record_length + 1 == len(dbf), layer
+    assert dbf[header_length - 1:header_length] == b"\r" and dbf[-1:] == b"\x1a"
+    fields = []
+    for index in range((header_length - 33) // 32):
+        name, field_type, width = struct.unpack(
+            "<11sc4xB", dbf[32 + 32 * index:32 + 32 * index + 17])
+        assert field_type == b"C", name
+        fields.append((name.rstrip(b"\0").decode("ascii"), width))
+    assert record_length == 1 + sum(width for _, width in fields), layer
+    rows = []
+    for index in range(count):
+        record = dbf[header_length + index * record_length:
+                     header_length + (index + 1) * record_length]
+        assert record[:1] == b" ", record
+        row, position = {}, 1
+        for name, width in fields:
+            row[name] = record[position:position + width].decode(
+                "utf-8").rstrip(" ")
+            position += width
+        rows.append(row)
+    return shape_type, bbox, records, fields, rows
+
+
+def check_shapefile(scratch_dir: str, meta_ndjson_path: str,
+                  meta_feature_count: int) -> None:
+    long_value = "é" * 200
+    square = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
+    hole = [[2, 2], [2, 4], [4, 4], [4, 2], [2, 2]]
+    crafted = [
+        ({"@id": "way/1", "@user": "ada", "@uid": 7, "_ts": 1,
+          "name:en": "a", "name_en": "b", "NAME_EN": "c",
+          "addr:housenumber": "1", "addr:housename": "x", "ключ": "v",
+          "note": long_value, "wheelchair": "yes",
+          "wheelchair:description": "ramp", "name": long_value},
+         {"type": "Polygon", "coordinates": [square, hole]}),
+        ({"@id": "node/2", "@user": "bob", "_ts": 1, "name_en": "d"},
+         {"type": "Point", "coordinates": [1.5, -2.25]}),
+        ({"@id": "way/3", "_ts": 1, "highway": "path", "note": "n"},
+         {"type": "LineString", "coordinates": [[0, 0], [1, 1], [2, 0]]}),
+        ({"@id": "relation/4", "_ts": 1},
+         {"type": "MultiPolygon", "coordinates": [[square],
+                                                  [[[20, 20], [20, 21],
+                                                    [21, 21], [20, 20]]]]}),
+    ]
+    crafted_path = os.path.join(scratch_dir, "crafted.ndjson")
+    with open(crafted_path, "w", encoding="utf-8") as f:
+        for properties, geometry in crafted:
+            f.write(json.dumps({"type": "Feature", "properties": properties,
+                                "geometry": geometry}) + "\n")
+
+    zip_path = os.path.join(scratch_dir, "data.shp.zip")
+    write_shapefile(crafted_path, zip_path,
+                    ["name:en", "name_en", "NAME_EN", "nonexistent"])
+    assert not [name for name in os.listdir(scratch_dir)
+                if name.startswith("tmp") or name.endswith(".tmp")]
+    with zipfile.ZipFile(zip_path) as archive:
+        assert sorted(archive.namelist()) == sorted(
+            ["fields.txt"] + ["data_%s.%s" % (layer, extension)
+                              for layer in ("point", "line", "polygon")
+                              for extension in ("shp", "shx", "dbf", "prj",
+                                                "cpg")]), archive.namelist()
+        assert archive.read("data_point.cpg") == b"UTF-8"
+        assert archive.read("data_point.prj").startswith(b'GEOGCS["GCS_WGS_1984"')
+        mapping = list(csv.reader(io.StringIO(
+            archive.read("fields.txt").decode("utf-8")), dialect="excel-tab"))
+        assert mapping[0] == ["field", "key"], mapping
+        field_keys = dict(mapping[1:])
+        # each short name listed once, ASCII, <= 10 chars, unique ignoring case
+        assert len(field_keys) == len(mapping) - 1, mapping
+        assert len({name.upper() for name in field_keys}) == len(field_keys)
+        assert all(re.fullmatch(r"[A-Za-z0-9_]{1,10}", name)
+                   for name in field_keys), field_keys
+        # id, meta, filterableTags (absent ones left out), then the other
+        # keys by frequency, ties by key
+        assert list(field_keys.values()) == [
+            "id", "user", "uid", "name:en", "name_en", "NAME_EN", "note",
+            "addr:housename", "addr:housenumber", "highway", "name",
+            "wheelchair", "wheelchair:description", "ключ"], field_keys
+        assert list(field_keys) == [
+            "id", "user", "uid", "name_en", "name_en_1", "NAME_EN_2", "note",
+            "addr_house", "addr_hou_1", "highway", "name", "wheelchair",
+            "wheelcha_1", "____"], field_keys
+        key_fields = {key: name for name, key in field_keys.items()}
+
+        shape_type, bbox, records, fields, rows = read_shapefile(
+            archive, "data_polygon")
+        assert shape_type == 5 and bbox == [0, 0, 21, 21], bbox
+        assert [field_keys[name] for name, _ in fields] == [
+            "id", "user", "uid", "name:en", "name_en", "NAME_EN", "note",
+            "addr:housename", "addr:housenumber", "name", "wheelchair",
+            "wheelchair:description", "ключ"], fields
+        assert len(records) == 2, records
+        polygon_parts = records[0][1]
+        assert len(polygon_parts) == 2, polygon_parts
+        # outer ring clockwise, hole counter-clockwise, whatever the input
+        assert polygon_parts[0] == square[::-1], polygon_parts
+        assert polygon_parts[1] == hole[::-1], polygon_parts
+        assert len(records[1][1]) == 2, records[1]
+        polygon_row = {field_keys[name]: value
+                       for name, value in rows[0].items()}
+        assert polygon_row["id"] == "way/1" and polygon_row["user"] == "ada"
+        assert polygon_row["uid"] == "7" and polygon_row["wheelchair"] == "yes"
+        assert polygon_row["name:en"] == "a" and polygon_row["NAME_EN"] == "c"
+        # 400 bytes cut to 254 on a character boundary
+        assert polygon_row["name"] == "é" * 127, len(polygon_row["name"])
+        assert rows[1][key_fields["id"]] == "relation/4"
+        assert rows[1][key_fields["name:en"]] == "", rows[1]
+
+        shape_type, bbox, records, fields, rows = read_shapefile(
+            archive, "data_point")
+        assert shape_type == 1 and bbox == [1.5, -2.25, 1.5, -2.25], bbox
+        assert records == [(1, [[[1.5, -2.25]]])], records
+        assert rows == [{key_fields["id"]: "node/2", key_fields["user"]: "bob",
+                         key_fields["name_en"]: "d"}], rows
+
+        shape_type, _, records, _, rows = read_shapefile(archive, "data_line")
+        assert records == [(3, [[[0, 0], [1, 1], [2, 0]]])], records
+        assert rows[0][key_fields["highway"]] == "path", rows
+
+    # 300 keys, key i on 300 - i features: past 255 fields the least
+    # frequent go, a filterableTag stays
+    with open(crafted_path, "w", encoding="utf-8") as f:
+        for count in range(1, 301):
+            f.write(json.dumps({"type": "Feature", "properties": dict(
+                {"@id": "node/%d" % count, "_ts": 1},
+                **{"k%03d" % i: "v" for i in range(count)}),
+                "geometry": {"type": "Point", "coordinates": [0, 0]}}) + "\n")
+    write_shapefile(crafted_path, zip_path, ["k299"])
+    with zipfile.ZipFile(zip_path) as archive:
+        expected = ["id", "k299"] + ["k%03d" % i for i in range(253)]
+        assert [name for name, _ in read_shapefile(archive, "data_point")[3]] \
+            == expected
+        assert archive.read("fields.txt").decode("utf-8").splitlines()[1:] \
+            == ["%s\t%s" % (key, key) for key in expected]
+
+    # meta fixture: every feature lands in exactly one shapefile
+    write_shapefile(meta_ndjson_path, zip_path)
+    with zipfile.ZipFile(zip_path) as archive:
+        layers = {name[:-4] for name in archive.namelist()
+                  if name.endswith(".shp")}
+        assert sum(len(read_shapefile(archive, layer)[2])
+                   for layer in layers) == meta_feature_count, layers
 
 
 def selftest():
@@ -545,6 +723,7 @@ def selftest():
         assert len(overflowed) + sum(
             column.startswith("zz") for column in columns) == 2100, overflowed
         db.close()
+        check_shapefile(scratch_dir, meta_output_path, len(meta_features))
 
         # and that convert() actually consults it: three closed rings, one shape
         area_source_path = os.path.join(scratch_dir, "areas.json")

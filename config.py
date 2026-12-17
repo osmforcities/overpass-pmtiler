@@ -35,9 +35,13 @@ OUTPUTS = {
     "data.ndjson": "application/x-ndjson",
     "data.geojson": "application/geo+json",
     "data.gpkg": "application/geopackage+sqlite3",
+    "data.shp.zip": "application/zip",
 }
-FORMATS = {"geojson": "data.geojson",  # formats request field -> output name
-           "gpkg": "data.gpkg"}
+FORMATS = {  # formats request field -> output name
+    "geojson": "data.geojson",
+    "gpkg": "data.gpkg",
+    "shapefile": "data.shp.zip",
+}
 META_KEYS = ("@user", "@uid", "@timestamp", "@version", "@changeset")
 
 DAY = 86400
