@@ -11,6 +11,7 @@ contract, and each module for one concern:
     overpass.py  the fetch stage, query settings, Overpass error extraction
     convert.py   the streaming converter, polygon rules, geometry math
     bake.py      the tippecanoe stage, archive validation
+    store.py     uploading a done job's outputs with rclone
     runner.py    work queue, crash recovery, the serial worker
     server.py    the HTTP surface
     selftest.py  converter + spool self-checks

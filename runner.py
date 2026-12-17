@@ -7,6 +7,7 @@ import json
 import os
 import queue
 
+import config
 from bake import stage_bake
 from config import FORMATS, RUNNING, log
 from convert import convert, write_geojson
@@ -16,6 +17,7 @@ from overpass import classify_error, stage_fetch
 from spool import (job_directory, list_jobs, progress_writer, read_job,
                    set_state, sweep)
 from shapefile import write_shapefile
+from store import upload
 
 Q = queue.Queue()
 
@@ -71,6 +73,8 @@ def run_job(job_id: str) -> None:
 
         set_state(job, "baking")
         stage_bake(job, job_dir)
+        if config.STORE:
+            job["storeKeys"] = upload(job, job_dir)
         set_state(job, "done")
     except Aborted:
         log("job", job_id, "aborted (deleted)")
