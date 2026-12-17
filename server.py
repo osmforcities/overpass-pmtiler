@@ -195,6 +195,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 view["errorKind"] = job["errorKind"]
             if job.get("stats"):
                 view["stats"] = job["stats"]
+            if job.get("formatErrors"):
+                view["formatErrors"] = job["formatErrors"]
             if job.get("storeKeys"):
                 view["storeKeys"] = job["storeKeys"]
             return self.send_json(200, view)
@@ -203,6 +205,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         requested = [FORMATS[name] for name in job.get("formats") or []]
         if output_name in FORMATS.values() and output_name not in requested:
             return self.send_error_json(404, "%s not requested" % output_name)
+        for name, error in (job.get("formatErrors") or {}).items():
+            if FORMATS.get(name) == output_name:
+                return self.send_error_json(
+                    404, "%s failed: %s" % (output_name, error))
         path = os.path.join(job_directory(job_id), output_name)
         if not os.path.isfile(path):
             return self.send_error_json(
