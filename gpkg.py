@@ -110,34 +110,46 @@ def polygon_wkb(rings) -> bytes:
         ring_wkb(ring) for ring in rings)
 
 
-def geometry_blob(geometry: dict) -> bytes:
-    """GeoPackage binary: little-endian header with an xy envelope, then WKB."""
+def wkb(geometry: dict) -> bytes:
+    """Little-endian 2D WKB; a Polygon stays a Polygon."""
     coordinates = geometry["coordinates"]
     kind = geometry["type"]
     if kind == "Point":
-        wkb = struct.pack("<BIdd", 1, 1, coordinates[0], coordinates[1])
-    elif kind == "LineString":
-        wkb = struct.pack("<BI", 1, 2) + ring_wkb(coordinates)
-    else:
-        polygons = [coordinates] if kind == "Polygon" else coordinates
-        wkb = struct.pack("<BII", 1, 6, len(polygons)) + b"".join(
-            polygon_wkb(polygon) for polygon in polygons)
+        return struct.pack("<BIdd", 1, 1, coordinates[0], coordinates[1])
+    if kind == "LineString":
+        return struct.pack("<BI", 1, 2) + ring_wkb(coordinates)
+    if kind == "Polygon":
+        return polygon_wkb(coordinates)
+    return struct.pack("<BII", 1, 6, len(coordinates)) + b"".join(
+        polygon_wkb(polygon) for polygon in coordinates)
+
+
+def geometry_blob(geometry: dict) -> bytes:
+    """GeoPackage binary: little-endian header with an xy envelope, then WKB,
+    a Polygon promoted to a one-part MultiPolygon."""
+    if geometry["type"] == "Polygon":
+        geometry = {"type": "MultiPolygon",
+                    "coordinates": [geometry["coordinates"]]}
     return (b"GP" + struct.pack("<BBi4d", 0, 0b011, 4326,
-                                *envelope(positions(geometry))) + wkb)
+                                *envelope(positions(geometry)))
+            + wkb(geometry))
 
 
-def choose_columns(key_stats: dict) -> list:
-    """[(key, sql type)] in table order: id first, then by frequency."""
-    taken = set(RESERVED)
+def choose_columns(key_stats: dict, reserved: tuple = RESERVED,
+                   leading: tuple = ("id",)) -> list:
+    """[(key, every value an int?)] in table order: the leading keys present
+    in their order, then by frequency, at most MAX_COLUMNS with reserved."""
+    taken = set(reserved)
     columns = []
-    for key in sorted(key_stats,
-                      key=lambda k: (k != "id", -key_stats[k][0], k)):
-        if len(columns) >= MAX_COLUMNS - len(RESERVED):
+    for key in sorted(key_stats, key=lambda k: (
+            leading.index(k) if k in leading else len(leading),
+            -key_stats[k][0], k)):
+        if len(columns) >= MAX_COLUMNS - len(reserved):
             break
         if not key or "\x00" in key or key.lower() in taken:
             continue
         taken.add(key.lower())
-        columns.append((key, "INTEGER" if key_stats[key][1] else "TEXT"))
+        columns.append((key, key_stats[key][1]))
     return columns
 
 
@@ -174,8 +186,9 @@ def write_gpkg(ndjson_path: str, output_path: str) -> None:
             columns_by_layer[layer] = (columns, overflow)
             definitions = ["fid INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL",
                            "geom " + GEOMETRY_TYPE_NAMES[layer]]
-            definitions += ["%s %s" % (quote(key), sql_type)
-                            for key, sql_type in columns]
+            definitions += ["%s %s" % (quote(key),
+                                       "INTEGER" if is_int else "TEXT")
+                            for key, is_int in columns]
             if overflow:
                 definitions.append("other_tags TEXT")
             connection.execute("CREATE TABLE %s (%s)"

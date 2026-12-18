@@ -5,7 +5,7 @@ OpenStreetMap, and this service ingests whatever they wrote. What can an
 attacker reach by putting hostile content into tags, names, or geometry —
 and what stops them?
 
-Reviewed 2026-12-17 against the store upload (`PMTILER_STORE`: rclone copies each done job's outputs to object storage, where they are served to the public).
+Reviewed 2026-12-17 against the `formats` job option (`data.geojson`, `data.gpkg`, `data.shp.zip` and `data.parquet` written from `data.ndjson`) and the store upload (`PMTILER_STORE`: rclone copies each done job's outputs to object storage, where they are served to the public).
 
 ## Trust boundaries
 
@@ -42,6 +42,9 @@ Overpass.
   `data.shp.zip` is written with `struct`: zip entry
   names are fixed and DBF field names are keys reduced to
   `[A-Za-z0-9_]`, at most 255 of them whatever keys the data holds.
+  `data.parquet` is written with `struct`: tag keys become schema
+  names as length-prefixed Thrift strings, never parsed or executed,
+  at most 2000 columns, the rest JSON in `other_tags`.
   tile-join, also a fixed argv
   list, only reads archives tippecanoe just wrote. So does tippecanoe-decode,
   whose `--stats` output (tile coordinates, sizes, per-layer counts, no

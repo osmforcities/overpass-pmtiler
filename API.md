@@ -25,6 +25,7 @@ GET    /jobs/:id/data.ndjson        the nd-geojson the archive was baked from
 GET    /jobs/:id/data.geojson       GeoJSON FeatureCollection, when requested
 GET    /jobs/:id/data.gpkg          GeoPackage, when requested
 GET    /jobs/:id/data.shp.zip       zipped Shapefiles, when requested
+GET    /jobs/:id/data.parquet       GeoParquet, when requested
 DELETE /jobs/:id  -> 200 { id, state: "deleted" }
                                     ack: outputs are deleted; aborts if running
 GET    /          browser viewer (also /viewer.html): submit, watch, render
@@ -110,6 +111,23 @@ the spool's current size on disk, `diskFreeBytes` the free space beside it.
     every shapefile. `fields.txt`, tab-separated with a `field`/`key`
     header, maps each field name to its key. Values are cut to 254
     bytes on a UTF-8 character boundary.
+  - `geoparquet` → `data.parquet`, one GeoParquet 1.1 file, one row per
+    feature, all geometry types mixed, CRS OGC:CRS84 (lon/lat). Columns,
+    in this order: `id`, the meta keys present (`user`, `uid`,
+    `timestamp`, `version`, `changeset`); `geometry`, 2D WKB (a Polygon
+    stays a Polygon); `bbox`, a struct of `xmin`, `ymin`, `xmax`, `ymax`
+    doubles declared as the 1.1 bbox covering, with min/max statistics
+    per row group; one column per other key, most frequent first, ties
+    by key; `other_tags`. A key's column is INT64 when every value is an
+    integer, else a UTF-8 string (`timestamp` stays the ISO string).
+    `other_tags` is a JSON object string holding the keys that got no
+    column, by the `gpkg` rule with `geometry`, `bbox` and `other_tags`
+    reserved, and is present only when some key needs it. Rows are
+    sorted along a Hilbert curve by bbox centre, in row groups of 10,000,
+    so a reader can skip row groups by bbox and stream one at a time.
+    Pages are gzip-compressed (zstd when the service runs on Python
+    3.14+). Opens in DuckDB, pyarrow and GDAL builds with the Parquet
+    driver, which some distro GDAL builds leave out.
 
 ## Job lifecycle
 

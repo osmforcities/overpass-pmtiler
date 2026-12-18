@@ -38,11 +38,13 @@ OUTPUTS = {
     "data.geojson": "application/geo+json",
     "data.gpkg": "application/geopackage+sqlite3",
     "data.shp.zip": "application/zip",
+    "data.parquet": "application/vnd.apache.parquet",
 }
 FORMATS = {  # formats request field -> output name
     "geojson": "data.geojson",
     "gpkg": "data.gpkg",
     "shapefile": "data.shp.zip",
+    "geoparquet": "data.parquet",
 }
 META_KEYS = ("@user", "@uid", "@timestamp", "@version", "@changeset")
 
