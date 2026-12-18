@@ -190,8 +190,8 @@ def write_row_group(out, leaves: list, rows: list) -> list:
 def write_column_chunk(out, path: list, physical: int, optional: bool,
                        values: list) -> tuple:
     present = [value for value in values if value is not None]
-    raw = rle_levels([value is not None for value in values]) if optional \
-        else b""
+    raw = bytearray(rle_levels([value is not None for value in values])
+                    if optional else b"")
     if physical == INT64:
         raw += struct.pack("<%dq" % len(present), *present)
     elif physical == DOUBLE:
