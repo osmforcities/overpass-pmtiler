@@ -209,8 +209,11 @@ def write_column_chunk(out, path: list, physical: int, optional: bool,
     out.write(header + page)
     statistics = None
     if physical == DOUBLE:
-        statistics = [(5, BINARY, struct.pack("<d", max(present))),
-                      (6, BINARY, struct.pack("<d", min(present)))]
+        maximum = struct.pack("<d", max(present))
+        minimum = struct.pack("<d", min(present))
+        # legacy max/min too: gpio and DuckDB's stats_min/stats_max read only those
+        statistics = [(1, BINARY, maximum), (2, BINARY, minimum),
+                      (3, I64, 0), (5, BINARY, maximum), (6, BINARY, minimum)]
     metadata = [(1, I32, physical), (2, LIST, (I32, [PLAIN, RLE])),
                 (3, LIST, (BINARY, path)), (4, I32, CODEC),
                 (5, I64, len(values)), (6, I64, len(header) + len(raw)),

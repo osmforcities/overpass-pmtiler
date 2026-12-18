@@ -391,8 +391,10 @@ def read_parquet(path: str) -> tuple:
                     offset += 4 + size
             assert offset == len(raw), (leaf_path, offset, len(raw))
             if physical == 5:
-                assert meta[12] == {5: struct.pack("<d", max(values)),
-                                    6: struct.pack("<d", min(values))}
+                maximum = struct.pack("<d", max(values))
+                minimum = struct.pack("<d", min(values))
+                assert meta[12] == {1: maximum, 2: minimum, 3: 0,
+                                    5: maximum, 6: minimum}, meta[12]
             columns[leaf_path] += values
     return metadata, leaves, columns
 
